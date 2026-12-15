@@ -158,7 +158,7 @@ Successful adapter operations exit 0 and return `ok: true`. Failures write the s
 
 **Decision:** Installed skills SHALL invoke the versioned package through a persistent, pinned npx launcher: `npx --yes goulart-sdd@<adapter-version> workflow ...`. The exact package version is embedded in the packaged skill payload at build time. A globally installed `goulart` remains usable manually, but is not required for the initialized target.
 
-The initializer SHALL verify this launcher in the temporary-repository E2E by invoking the workflow bridge after the one-shot `npx goulart-sdd init` process has exited. During local development before publication, repository-local skill mirrors use the local workspace launcher; a build-time synchronization test proves the packaged form differs only in the intended package locator.
+The canonical skill payload SHALL contain the pinned default invocation and an optional `GOULART_CLI` environment override for local workspace development. The installed and repository-local payloads remain byte-identical: the default resolves the published pinned package, while local development may set `GOULART_CLI` to the workspace binary without maintaining a divergent skill copy. The initializer SHALL verify the default launcher in the temporary-repository E2E by invoking the workflow bridge after the one-shot `npx goulart-sdd init` process has exited.
 
 **Rationale:** An ephemeral npx process does not leave a binary on PATH. Re-invoking the published package by exact version provides a persistent, cross-platform adapter contract without vendoring the package or OpenSpec into the target. The version pin prevents adapter/runtime drift.
 
