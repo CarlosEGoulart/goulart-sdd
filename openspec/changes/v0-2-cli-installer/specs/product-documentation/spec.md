@@ -32,3 +32,21 @@ All documentation commands and examples SHALL reflect the actual implemented CLI
 #### Scenario: Commands match implementation
 - **WHEN** a user runs a command documented in README
 - **THEN** the command exists and produces the documented output
+
+### Requirement: Documentation explains the runtime and backend boundary
+The README SHALL describe the complete generated project layout, the ownership of `.goulart/`, `.opencode/`, and backend-owned files, and the workflow-engine boundary.
+
+#### Scenario: Generated layout documented
+- **WHEN** a developer inspects the generated project layout section
+- **THEN** each installed file group is identified by owner and purpose
+
+#### Scenario: Backend relationship documented
+- **WHEN** a developer inspects the OpenSpec relationship section
+- **THEN** it explains that OpenSpec is the v0.2 backend, that normal use does not require raw `opsx-*` commands, and that a future engine can replace it
+
+### Requirement: Documentation states the adapter-bridge role
+The documentation SHALL identify `goulart workflow` as a machine-oriented integration bridge rather than the recommended human lifecycle entry point.
+
+#### Scenario: Bridge role clear
+- **WHEN** a developer reads the command reference
+- **THEN** `goulart workflow` is documented as an adapter/integration contract while `goulart-*` commands are presented as the normal workflow

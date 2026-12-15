@@ -1,6 +1,6 @@
 ## Purpose
 
-Defines the Goulart-owned project configuration and state layout, separate from agent-specific files.
+Defines the Goulart-owned project configuration and state layout, separate from agent-specific and backend-owned files.
 
 ## ADDED Requirements
 
@@ -20,7 +20,25 @@ The `.goulart/config.yaml` file SHALL contain the schema reference, selected age
 
 #### Scenario: Valid config structure
 - **WHEN** `.goulart/config.yaml` is read
-- **THEN** it contains at minimum: `schema`, `agent`, `adapterVersion`, and `workflowEngine` fields
+- **THEN** it contains at minimum non-empty `schema`, `agent`, `adapterVersion`, and `workflowEngine` fields
+
+### Requirement: Goulart configuration is authoritative
+The core SHALL read agent and engine selection from `.goulart/config.yaml`. Backend-owned configuration SHALL NOT override those values.
+
+#### Scenario: Backend config does not select the engine
+- **WHEN** `.goulart/config.yaml` selects an engine and backend-owned configuration differs
+- **THEN** the core uses the engine selected in `.goulart/config.yaml`
+
+#### Scenario: Installed adapter resolves through Goulart
+- **WHEN** an installed skill requests backend context
+- **THEN** the workflow bridge reads Goulart-owned configuration rather than requiring the skill to read backend configuration directly
+
+### Requirement: Backend-owned state remains separate
+Backend-owned files SHALL be managed only by the selected workflow engine and SHALL remain distinct from both `.goulart/` and `.opencode/`.
+
+#### Scenario: Backend preparation ownership
+- **WHEN** backend files are created or reconciled
+- **THEN** the operation is performed by the engine and no OpenCode adapter code contains a backend-specific path
 
 ### Requirement: Configuration is human-readable
 The `.goulart/config.yaml` file SHALL be plain YAML that a developer can read and edit by hand.

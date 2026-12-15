@@ -4,12 +4,12 @@ Implements the `goulart init` command that interactively initializes Goulart SDD
 
 ## ADDED Requirements
 
-### Requirement: init command scaffolds Goulart SDD
-The `goulart init` command SHALL install Goulart SDD configuration and adapter files into the current or specified repository.
+### Requirement: init command scaffolds the complete Goulart runtime
+The `goulart init` command SHALL install Goulart-owned configuration, the selected agent adapter, and the selected workflow engine's required backend assets into the current or specified repository.
 
 #### Scenario: Initialize in current directory
 - **WHEN** a user runs `goulart init` in a git repository
-- **THEN** the command creates `.goulart/` configuration and installs adapter files for the selected coding agent
+- **THEN** the command creates `.goulart/` configuration and installs the complete runtime for the selected coding agent
 
 #### Scenario: Initialize in specified directory
 - **WHEN** a user runs `goulart init --dir /path/to/repo`
@@ -31,12 +31,26 @@ The `goulart init` command SHALL prompt the user for coding-agent selection when
 - **THEN** the command skips the selection prompt and installs the OpenCode adapter
 
 ### Requirement: init creates project configuration
-The init command SHALL create a `.goulart/config.yaml` file containing the schema reference and selected agent.
+The init command SHALL create a `.goulart/config.yaml` file containing the schema reference, selected agent, adapter version, and workflow engine identifier.
 
 #### Scenario: Config file created
 - **WHEN** `goulart init` completes successfully
-- **THEN** `.goulart/config.yaml` exists and contains the schema name and selected agent identifier
+- **THEN** `.goulart/config.yaml` exists and contains the schema, agent, adapter version, and workflow engine identifiers
 
 #### Scenario: Config file preserved on re-init
 - **WHEN** a user re-runs `goulart init` in an already-initialized repository
 - **THEN** the command detects the existing configuration and prompts for confirmation before overwriting
+
+### Requirement: init prepares the selected backend
+The init command SHALL delegate backend preparation to the selected workflow engine and SHALL fail with an actionable error if the backend cannot be prepared.
+
+#### Scenario: OpenSpec backend prepared
+- **WHEN** `goulart init --agent opencode` completes successfully
+- **THEN** the Goulart schema, templates, and backend configuration are present and the workflow bridge can resolve the backend
+
+### Requirement: init installs a self-contained agent runtime
+The OpenCode runtime installed by init SHALL contain all required Goulart commands and skills without requiring upstream `openspec-*` or `opsx-*` files.
+
+#### Scenario: No upstream adapter dependency
+- **WHEN** an initialized OpenCode target is inspected
+- **THEN** the archive stage does not depend on an upstream archive skill and the normal workflow does not depend on upstream OpenSpec commands

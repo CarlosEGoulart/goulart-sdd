@@ -27,10 +27,17 @@ The initializer SHALL produce identical output when run twice without user chang
 
 #### Scenario: Clean re-init
 - **WHEN** a user runs `goulart init` twice without modifying any files
-- **THEN** the second run completes without prompts and the repository state is identical
+- **THEN** the second run completes without prompts and the repository state is byte-identical
+
+### Requirement: Modified files are detected by content
+The initializer SHALL determine whether managed files were modified by comparing content hashes rather than filesystem timestamps.
+
+#### Scenario: Timestamp-only change
+- **WHEN** a managed file's timestamp changes but its content does not
+- **THEN** the initializer treats the file as unmodified
 
 ### Requirement: Config schema evolution is acknowledged
-The v0.2 initializer SHALL NOT implement version migration for `.goulart/config.yaml`. If the config schema changes in a future package version, an incompatible config file will cause re-init to prompt the user.
+The v0.2 initializer SHALL NOT implement automatic migration for `.goulart/config.yaml`. If the config schema changes in a future package version, an incompatible config file SHALL cause re-init to prompt the user.
 
 #### Scenario: Incompatible config triggers re-init prompt
 - **WHEN** `.goulart/config.yaml` is missing fields required by the current package version

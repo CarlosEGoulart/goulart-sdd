@@ -5,7 +5,7 @@ Handles interactive coding-agent selection and auto-detection during initializat
 ## ADDED Requirements
 
 ### Requirement: Agent selection presents supported options
-The initializer SHALL present a list of coding agents for the user to choose from. Only agents with installed adapters are functional; others are display-only placeholders for future support.
+The initializer SHALL present a list of coding agents for the user to choose from. Only agents with installed adapters SHALL be functional; other agents SHALL be display-only placeholders marked experimental.
 
 #### Scenario: Supported agents listed
 - **WHEN** the user reaches the agent selection step
@@ -19,7 +19,7 @@ The initializer SHALL present a list of coding agents for the user to choose fro
 The initializer SHALL detect if the target repository already has a coding agent configured.
 
 #### Scenario: OpenCode detected
-- **WHEN** the target repository contains `.opencode/` directory
+- **WHEN** the target repository contains a `.opencode/` directory
 - **THEN** the initializer suggests OpenCode as the default selection
 
 #### Scenario: No agent detected
