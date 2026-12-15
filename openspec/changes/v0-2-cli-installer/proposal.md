@@ -13,14 +13,14 @@ The v0.1 adapter audit exposed a release-critical gap: copying only the five Gou
 - Make initialization safe and idempotent — re-running must not silently overwrite user changes.
 - Introduce a `WorkflowEngine` abstraction and a core workflow service so core, CLI, and installed agent adapters never invoke `openspec` directly.
 - Define a verifiable core lifecycle state model that preserves planning, review, implementation, verification, and archive STOP/gate semantics.
-- Implement `OpenSpecEngine` as the v0.2 workflow backend behind the engine boundary, including backend preparation, context/store resolution, schema/template installation, validation, and archive delegation.
+- Implement `OpenSpecEngine` as the v0.2 workflow backend behind the engine boundary, including non-destructive backend preparation, context/store resolution, schema/template installation, composed artifact/delta validation, deterministic dependency execution, and archive delegation.
 - Route installed Goulart skills through a versioned `goulart workflow` adapter bridge instead of raw `openspec` commands; do not require upstream `openspec-*` or `opsx-*` files in an initialized target repository.
-- Keep the bridge callable after an ephemeral `npx goulart-sdd init` process exits by using a persistent version-pinned package invocation in installed skills.
+- Keep the bridge callable after an ephemeral `npx goulart-sdd init` process exits by using a persistent version-pinned package invocation in installed skills, validated against a deterministic local npm registry before publication and the public registry after publication.
 - Define the complete runtime manifest and package tarball contract, including the `goulart` binary, adapter assets, backend assets, and the declared pinned backend dependency.
 - Add automated installation tests, including temporary-repository E2E paths, persistent bridge checks, package-tarball smoke tests, architecture-boundary checks, and CI validation.
 - Rewrite the root README into a usable product entry point with installation, quick start, architecture, roadmap, and the explicitly deferred uninstall/removal behavior.
 - Update Getting Started so a new user can initialize Goulart in another repository.
-- Publish and registry-verify `goulart-sdd@0.2.0` after the independent code review permits progression and before final verification, so the published artifact is included in the verification audit.
+- Publish and registry-verify `goulart-sdd@0.2.0` after the independent code review and complete local release-smoke suite permit progression, then include the public registry artifact in final verification before archive.
 
 ## Capabilities
 
@@ -32,10 +32,10 @@ The v0.1 adapter audit exposed a release-critical gap: copying only the five Gou
 - `opencode-adapter`: OpenCode adapter installation — commands, core-owned skills, version-pinned bridge invocation, and configuration placement for the target repository.
 - `project-state`: Goulart-owned project configuration and state layout — `.goulart/` structure, schema references, and configuration format.
 - `safe-initialization`: Idempotent initialization — re-run behavior, user-change detection, conflict resolution, and overwrite protection.
-- `workflow-engine`: `WorkflowEngine` abstraction, core workflow service, versioned data contract, and verifiable lifecycle state model separating lifecycle policy from workflow-backend execution.
-- `openspec-engine`: `OpenSpecEngine` backend — implementation of `WorkflowEngine` that delegates context, stores, changes, instructions, validation, lifecycle inputs, and archive to the pinned OpenSpec dependency.
-- `runtime-packaging`: Complete installed-runtime and npm-package contract, including adapter assets, backend assets, archive delegation, Node compatibility, release smoke tests, and registry publication.
-- `installation-tests`: Automated installation tests — temporary-repository E2E paths, persistent bridge checks, architecture boundaries, package integrity, and initialization behavior validation.
+- `workflow-engine`: `WorkflowEngine` abstraction, core workflow service, versioned data contract, explicit root/store scope binding, and verifiable lifecycle state model separating lifecycle policy from workflow-backend execution.
+- `openspec-engine`: `OpenSpecEngine` backend — implementation of `WorkflowEngine` that delegates context, stores, scoped changes, instructions, validation, lifecycle inputs, and archive to the pinned OpenSpec dependency.
+- `runtime-packaging`: Complete installed-runtime and npm-package contract, including adapter assets, backend assets, archive delegation, Node compatibility, local-registry release smoke tests, public registry publication, and the canonical release order.
+- `installation-tests`: Automated installation tests — temporary-repository E2E paths, deterministic local-registry persistent bridge checks, public-registry verification, architecture boundaries, package integrity, and initialization behavior validation.
 - `product-documentation`: README rewrite and Getting Started updates — installation, quick start, workflow diagram, architecture, Node compatibility, deferred uninstall behavior, and agent support documentation.
 
 ### Modified Capabilities

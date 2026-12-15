@@ -26,7 +26,7 @@ The OpenCode adapter SHALL install core-owned lifecycle and artifact-contract pa
 Installed Goulart skills SHALL invoke backend operations only through the versioned Goulart package bridge and SHALL NOT contain executable `openspec ...` invocations.
 
 #### Scenario: No raw OpenSpec invocation
-- **WHEN** all installed Goulart skill files are scanned
+- **WHEN** all installed Goulart skill, command, schema, and template instruction files are scanned
 - **THEN** no file contains a direct `openspec` command invocation
 
 ### Requirement: Installed skills use a persistent pinned bridge invocation

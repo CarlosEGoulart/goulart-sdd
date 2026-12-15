@@ -33,22 +33,30 @@ Installed adapter files SHALL match the canonical packaged payloads for the curr
 - **THEN** each installed file matches the corresponding canonical payload bundled in the package
 
 ### Requirement: Architecture boundaries are tested
-The test suite SHALL detect direct backend execution or backend imports in core, CLI, adapter source, or installed Goulart skills.
+The test suite SHALL detect direct backend execution or backend imports in core, CLI, adapter source, or installed Goulart runtime instructions, including the five skills, commands, schema, and templates.
 
 #### Scenario: Boundary violation detected
 - **WHEN** the architecture test scans a fixture containing a direct `openspec` invocation outside the engine
 - **THEN** the test fails with the violating file and line identified
 
 #### Scenario: Clean boundary passes
-- **WHEN** the architecture test scans the production source and installed assets
+- **WHEN** the architecture test scans the production source and installed runtime assets
 - **THEN** no boundary violation is reported
 
-### Requirement: The bridge remains callable after initialization exits
-The E2E suite SHALL invoke the installed bridge from a new process after the one-shot initialization process has exited.
+#### Scenario: Internal workspaces are bundled
+- **WHEN** the published manifest and bundle are inspected
+- **THEN** the package does not require separately published internal workspace packages
 
-#### Scenario: Persistent bridge process
-- **WHEN** the E2E test completes initialization and starts a separate bridge process
-- **THEN** the bridge resolves the pinned Goulart package and returns a successful versioned response
+### Requirement: The bridge remains callable after initialization exits
+The E2E suite SHALL invoke the installed bridge from a new process after the one-shot initialization process has exited. Pre-publication evidence SHALL use a deterministic loopback npm registry and an isolated npm cache; post-publication evidence SHALL use the public registry.
+
+#### Scenario: Persistent bridge process in local registry
+- **WHEN** the E2E test completes initialization against the local test registry and starts a separate bridge process
+- **THEN** the unchanged pinned locator resolves from that registry and returns a successful versioned response
+
+#### Scenario: Persistent bridge process in public registry
+- **WHEN** the public package has been published and a separate bridge process uses the default registry and a fresh cache
+- **THEN** the unchanged pinned locator resolves from the public registry and returns a successful versioned response
 
 ### Requirement: Workflow bridge is exercised in an initialized repository
 The E2E suite SHALL exercise context, store discovery, create, list, status, instructions, validation, lifecycle, and archive operations in an initialized temporary repository.
@@ -57,16 +65,31 @@ The E2E suite SHALL exercise context, store discovery, create, list, status, ins
 - **WHEN** the test invokes the workflow bridge to create, list, inspect, and validate a change
 - **THEN** each operation returns a successful structured result and the Goulart schema is resolved
 
+#### Scenario: Explicit scope is preserved
+- **WHEN** the test invokes bridge operations with an explicit root and registered store
+- **THEN** every operation uses that resolved scope without falling back to the current directory or default store
+
 #### Scenario: Lifecycle decision
 - **WHEN** the test invokes the lifecycle operation for an initialized change
 - **THEN** the result identifies the current stage, unresolved gates, and allowed next Goulart actions
+
+#### Scenario: Premature archive is blocked
+- **WHEN** the test requests archive before a fresh permitting verification result
+- **THEN** the bridge returns a stable `GATE_BLOCKED` error and the backend change is not archived
 
 ### Requirement: Archive delegation is tested
 The E2E suite SHALL verify that the initialized runtime can archive through the workflow bridge without an upstream archive skill.
 
 #### Scenario: Archive through engine
 - **WHEN** the test archives a completed fixture through `goulart workflow archive`
-- **THEN** the engine performs the backend archive and the runtime contains no upstream archive-skill dependency
+- **THEN** the engine performs the single backend archive operation and the runtime contains no upstream archive-skill dependency
+
+### Requirement: Backend preparation is tested against existing roots
+The E2E suite SHALL prove that initialization in an existing OpenSpec root does not invoke backend cleanup or migration and preserves user-authored backend configuration.
+
+#### Scenario: Existing backend root is preserved
+- **WHEN** the test initializes a temp repo that already contains OpenSpec files and user configuration
+- **THEN** existing unmanaged content remains and backend preparation reconciles only managed fields and assets
 
 ### Requirement: Package-tarball installation is tested
 The test suite SHALL pack, install, and execute the CLI from the generated tarball in an isolated location.
@@ -74,6 +97,10 @@ The test suite SHALL pack, install, and execute the CLI from the generated tarba
 #### Scenario: Packed CLI executes
 - **WHEN** the isolated packed binary runs `--version` and `init --help`
 - **THEN** both commands succeed using only packaged files
+
+#### Scenario: Packed CLI resolves the backend dependency
+- **WHEN** the isolated packed installation executes a backend-dependent command without a global OpenSpec executable
+- **THEN** it resolves and executes the declared `@fission-ai/openspec@1.13.0` dependency
 
 ### Requirement: Registry publication is verified after release
 The release process SHALL verify the public npm artifact after publication.

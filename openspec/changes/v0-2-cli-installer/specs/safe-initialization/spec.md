@@ -27,7 +27,7 @@ The initializer SHALL NOT silently overwrite files that the user has modified.
 - **THEN** re-init prompts the user for that file specifically and does not silently overwrite it
 
 #### Scenario: User backend context preserved
-- **WHEN** backend-owned configuration contains user-authored context or rules
+- **WHEN** backend-owned configuration contains user-authored context, rules, or other unmanaged configuration
 - **THEN** re-init preserves those values while reconciling only the fields required by the current backend version
 
 ### Requirement: Init is idempotent for unmodified state

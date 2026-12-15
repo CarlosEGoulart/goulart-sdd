@@ -63,6 +63,10 @@ The `goulart workflow` command group SHALL expose `prepare`, `context`, `stores`
 - **WHEN** an installed adapter runs `goulart workflow context --json` or `goulart workflow stores --json`
 - **THEN** the CLI returns the resolved planning context or registered stores without exposing a backend-specific command
 
+#### Scenario: Workflow scope selection
+- **WHEN** an installed adapter runs a workflow operation with `--dir` and/or `--store`
+- **THEN** the CLI resolves that root/store once and applies it to the selected backend operation without falling back to the process current directory or default store
+
 #### Scenario: Workflow lifecycle decision
 - **WHEN** an installed adapter runs `goulart workflow lifecycle --change <name> --json`
 - **THEN** the CLI returns the current lifecycle stage, unresolved gates, and allowed next Goulart actions
@@ -89,6 +93,10 @@ Every workflow operation SHALL use a JSON envelope with `contractVersion`, `oper
 #### Scenario: Backend substitution preserves contract
 - **WHEN** a mock engine replaces OpenSpec
 - **THEN** the bridge emits the same envelope and operation-specific data shape
+
+#### Scenario: Operation payload shape is frozen
+- **WHEN** contract version 1 is implemented
+- **THEN** the core exports the documented required fields for context, stores, create, list, status, instructions, validation, lifecycle, and archive and golden fixtures preserve those shapes
 
 ### Requirement: Human workflow does not require raw backend commands
 The documented human workflow SHALL use `goulart init` and installed `goulart-*` commands. Raw `opsx-*` commands SHALL NOT be required or recommended as the normal Goulart user interface.

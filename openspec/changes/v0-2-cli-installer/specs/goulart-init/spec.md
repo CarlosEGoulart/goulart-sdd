@@ -49,7 +49,7 @@ The init command SHALL delegate backend preparation to the selected workflow eng
 - **THEN** the Goulart schema, templates, and backend configuration are present and the workflow bridge can resolve the backend
 
 #### Scenario: Backend preparation preserves user context
-- **WHEN** backend-owned configuration already contains user-authored context or rules
+- **WHEN** backend-owned configuration already contains user-authored context, rules, or other unmanaged configuration
 - **THEN** backend preparation preserves those values while reconciling the required schema and assets
 
 ### Requirement: init installs a self-contained agent runtime
@@ -60,8 +60,12 @@ The OpenCode runtime installed by init SHALL contain all required Goulart comman
 - **THEN** the archive stage does not depend on an upstream archive skill and the normal workflow does not depend on upstream OpenSpec commands
 
 ### Requirement: init leaves the bridge callable after the process exits
-The installed skill payloads SHALL contain a version-pinned invocation of the published Goulart package so that the workflow bridge remains callable after an ephemeral `npx goulart-sdd init` process exits.
+The installed skill payloads SHALL contain a version-pinned invocation of the published Goulart package so that the workflow bridge remains callable after an ephemeral `npx goulart-sdd init` process exits. Pre-publication validation SHALL resolve the same unchanged locator through a deterministic local npm registry; post-publication validation SHALL resolve it through the public npm registry.
 
-#### Scenario: Bridge after one-shot init
-- **WHEN** a one-shot initialization process exits and a later process invokes the installed bridge command
-- **THEN** the bridge resolves the pinned Goulart package and returns a successful versioned response
+#### Scenario: Bridge after one-shot init against local registry
+- **WHEN** a one-shot initialization process exits and a later process with the local test registry configured invokes the installed bridge command
+- **THEN** the bridge resolves the pinned Goulart package from that registry and returns a successful versioned response
+
+#### Scenario: Bridge after one-shot init against public registry
+- **WHEN** the package has been published publicly and a later process with the default registry configuration invokes the installed bridge command
+- **THEN** the bridge resolves the pinned Goulart package from the public registry and returns a successful versioned response

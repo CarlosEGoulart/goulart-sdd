@@ -41,21 +41,25 @@ The installer SHALL record the adapter version and SHALL produce byte-identical 
 - **THEN** the managed Goulart and adapter files are byte-identical
 
 ### Requirement: The bridge remains available after one-shot initialization
-The installed skill payloads SHALL contain a version-pinned Goulart package invocation that remains callable after the initialization process exits.
+The installed skill payloads SHALL contain a version-pinned Goulart package invocation that remains callable after the initialization process exits. The unchanged locator SHALL be validated first through a deterministic local npm registry and then through the public npm registry.
 
-#### Scenario: Persistent bridge availability
-- **WHEN** initialization runs through an ephemeral package runner and the process exits
-- **THEN** a later invocation of the installed bridge command resolves the same package version and succeeds
+#### Scenario: Persistent bridge availability in local registry
+- **WHEN** initialization runs through an ephemeral package runner against the local test registry and the process exits
+- **THEN** a later invocation with the local registry configured resolves the same package version and succeeds
+
+#### Scenario: Persistent bridge availability in public registry
+- **WHEN** initialization runs through an ephemeral package runner against the public registry and the process exits
+- **THEN** a later invocation with the default registry configuration resolves the same package version and succeeds
 
 ### Requirement: Publication validation precedes release
-The repository SHALL provide an automated release-smoke command that packs, installs, and exercises the published CLI boundary.
+The repository SHALL provide an automated release-smoke command that packs, installs, and exercises the published CLI boundary. Before public publication it SHALL publish the exact version to a deterministic loopback npm registry and resolve the unchanged installed locator through that registry with an isolated npm cache.
 
 #### Scenario: Release smoke succeeds
 - **WHEN** the release-smoke command runs
-- **THEN** it validates the tarball contents and isolated binary execution before a publish is attempted
+- **THEN** it validates the tarball contents, isolated binary execution, local-registry publication, and cross-process pinned bridge before a public publish is attempted
 
 ### Requirement: The package is published and registry-verified
-After the independent code review permits progression and before final verification, the release process SHALL publish `goulart-sdd@0.2.0` to the public npm registry and verify the published artifact.
+After the independent code review and complete local release-smoke suite permit progression, the release process SHALL publish `goulart-sdd@0.2.0` to the public npm registry and verify the published artifact before final verification and archive.
 
 #### Scenario: Registry publication succeeds
 - **WHEN** `npm publish --access public` completes for version `0.2.0`
@@ -64,6 +68,17 @@ After the independent code review permits progression and before final verificat
 #### Scenario: Registry verification installs the package
 - **WHEN** the published package is installed into an isolated prefix
 - **THEN** the installed `goulart` binary executes from registry-resolved files
+
+### Requirement: Release order is canonical
+The release process SHALL execute code review, complete local release-smoke validation, public publication, public-registry verification, final Goulart verification, and archive in that order. A failed public publication or registry verification SHALL block final verification and archive.
+
+#### Scenario: Canonical release sequence
+- **WHEN** the release process is ready after code review permits progression
+- **THEN** it runs local release smoke before public publication, verifies the public artifact before final verification, and permits archive only after a fresh `PASS` verification result
+
+#### Scenario: Publication failure blocks progression
+- **WHEN** public publication or public-registry verification fails
+- **THEN** the process reports the failure, makes no success claim, and does not archive the change
 
 ### Requirement: Internal workspaces are not separate release prerequisites
 The published CLI SHALL bundle the internal core, adapter, and engine workspaces so users are not required to install unpublished workspace packages.
