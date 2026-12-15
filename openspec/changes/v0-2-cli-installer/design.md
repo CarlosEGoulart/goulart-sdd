@@ -20,7 +20,7 @@ The v0.2 design must close those gaps while keeping OpenSpec replaceable.
 - Ensure re-initialization is safe and idempotent.
 - Provide automated unit, architecture, package, and temporary-repository E2E tests.
 - Provide a CI workflow that runs the complete validation suite.
-- Publish `goulart-sdd@0.2.0` to npm after the Goulart verification and archive gates pass.
+- Publish `goulart-sdd@0.2.0` to npm after the independent code review permits progression and before final verification, so the published artifact is included in the verification audit.
 
 **Non-Goals:**
 - Remove OpenSpec or replace it with a native engine in v0.2.
