@@ -48,9 +48,20 @@ The init command SHALL delegate backend preparation to the selected workflow eng
 - **WHEN** `goulart init --agent opencode` completes successfully
 - **THEN** the Goulart schema, templates, and backend configuration are present and the workflow bridge can resolve the backend
 
+#### Scenario: Backend preparation preserves user context
+- **WHEN** backend-owned configuration already contains user-authored context or rules
+- **THEN** backend preparation preserves those values while reconciling the required schema and assets
+
 ### Requirement: init installs a self-contained agent runtime
 The OpenCode runtime installed by init SHALL contain all required Goulart commands and skills without requiring upstream `openspec-*` or `opsx-*` files.
 
 #### Scenario: No upstream adapter dependency
 - **WHEN** an initialized OpenCode target is inspected
 - **THEN** the archive stage does not depend on an upstream archive skill and the normal workflow does not depend on upstream OpenSpec commands
+
+### Requirement: init leaves the bridge callable after the process exits
+The installed skill payloads SHALL contain a version-pinned invocation of the published Goulart package so that the workflow bridge remains callable after an ephemeral `npx goulart-sdd init` process exits.
+
+#### Scenario: Bridge after one-shot init
+- **WHEN** a one-shot initialization process exits and a later process invokes the installed bridge command
+- **THEN** the bridge resolves the pinned Goulart package and returns a successful versioned response

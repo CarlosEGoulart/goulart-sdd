@@ -50,3 +50,17 @@ The documentation SHALL identify `goulart workflow` as a machine-oriented integr
 #### Scenario: Bridge role clear
 - **WHEN** a developer reads the command reference
 - **THEN** `goulart workflow` is documented as an adapter/integration contract while `goulart-*` commands are presented as the normal workflow
+
+### Requirement: Documentation states runtime prerequisites
+The README and Getting Started SHALL state the supported Node.js range and explain that the published package installs the pinned OpenSpec backend dependency.
+
+#### Scenario: Prerequisite documented
+- **WHEN** a developer reaches installation or setup instructions
+- **THEN** Node.js `>=20.19.0` and the backend dependency behavior are stated before the install command
+
+### Requirement: Uninstall/removal deferral is documented
+The README and Getting Started SHALL explicitly state that v0.2 has no automated uninstall command, identify the files v0.2 owns, describe safe manual removal, and give the rationale for deferral.
+
+#### Scenario: Removal guidance present
+- **WHEN** a developer looks for removal or uninstall guidance
+- **THEN** the documentation explains the v0.2 deferral, lists the owned paths, and warns against deleting user-modified artifacts without review

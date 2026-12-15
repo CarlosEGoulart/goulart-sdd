@@ -1,6 +1,6 @@
 ## Purpose
 
-Provides automated unit, architecture, package, and temporary-repository E2E validation for installation and runtime behavior.
+Provides automated unit, architecture, package, registry, and temporary-repository E2E validation for installation and runtime behavior.
 
 ## ADDED Requirements
 
@@ -43,12 +43,23 @@ The test suite SHALL detect direct backend execution or backend imports in core,
 - **WHEN** the architecture test scans the production source and installed assets
 - **THEN** no boundary violation is reported
 
+### Requirement: The bridge remains callable after initialization exits
+The E2E suite SHALL invoke the installed bridge from a new process after the one-shot initialization process has exited.
+
+#### Scenario: Persistent bridge process
+- **WHEN** the E2E test completes initialization and starts a separate bridge process
+- **THEN** the bridge resolves the pinned Goulart package and returns a successful versioned response
+
 ### Requirement: Workflow bridge is exercised in an initialized repository
-The E2E suite SHALL exercise backend-neutral workflow operations in an initialized temporary repository.
+The E2E suite SHALL exercise context, store discovery, create, list, status, instructions, validation, lifecycle, and archive operations in an initialized temporary repository.
 
 #### Scenario: Create and inspect a change
 - **WHEN** the test invokes the workflow bridge to create, list, inspect, and validate a change
 - **THEN** each operation returns a successful structured result and the Goulart schema is resolved
+
+#### Scenario: Lifecycle decision
+- **WHEN** the test invokes the lifecycle operation for an initialized change
+- **THEN** the result identifies the current stage, unresolved gates, and allowed next Goulart actions
 
 ### Requirement: Archive delegation is tested
 The E2E suite SHALL verify that the initialized runtime can archive through the workflow bridge without an upstream archive skill.
@@ -64,9 +75,20 @@ The test suite SHALL pack, install, and execute the CLI from the generated tarba
 - **WHEN** the isolated packed binary runs `--version` and `init --help`
 - **THEN** both commands succeed using only packaged files
 
+### Requirement: Registry publication is verified after release
+The release process SHALL verify the public npm artifact after publication.
+
+#### Scenario: Published package verified
+- **WHEN** version `0.2.0` has been published
+- **THEN** registry metadata and an isolated registry install expose the expected executable and runtime requirement
+
 ### Requirement: CI runs the complete validation suite
-The repository SHALL provide a CI workflow that runs unit tests, architecture tests, E2E tests, package smoke tests, and OpenSpec validation.
+The repository SHALL provide a CI workflow that runs unit tests, architecture tests, E2E tests, package smoke tests, and OpenSpec validation on Node.js 20.19 or newer.
 
 #### Scenario: CI validation workflow
 - **WHEN** the repository's CI workflow runs on a pull request
 - **THEN** the complete validation suite is executed and failures produce a non-zero check result
+
+#### Scenario: CI scope is validation-only
+- **WHEN** the CI workflow configuration is inspected
+- **THEN** it does not configure branch protection, required checks, automatic merge, or other broader merge enforcement

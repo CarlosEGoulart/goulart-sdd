@@ -6,34 +6,37 @@ The v0.1 adapter audit exposed a release-critical gap: copying only the five Gou
 
 ## What Changes
 
-- Introduce a `goulart-sdd` npm package exposing the `goulart` binary with an `init` command.
+- Introduce a `goulart-sdd` npm package exposing the `goulart` binary with an `init` command and a Node.js `>=20.19.0` runtime requirement.
 - Add interactive coding-agent selection during initialization.
 - Install a complete, deterministic OpenCode runtime: Goulart configuration, five Goulart commands, five Goulart skills, and the backend assets required by the selected workflow engine.
 - Define a Goulart-owned project configuration and state layout separate from agent-specific files.
 - Make initialization safe and idempotent — re-running must not silently overwrite user changes.
 - Introduce a `WorkflowEngine` abstraction and a core workflow service so core, CLI, and installed agent adapters never invoke `openspec` directly.
-- Implement `OpenSpecEngine` as the v0.2 workflow backend behind the engine boundary, including backend preparation, schema/template installation, validation, and archive delegation.
-- Route installed Goulart skills through the documented `goulart workflow` adapter bridge instead of raw `openspec` commands; do not require upstream `openspec-*` or `opsx-*` files in an initialized target repository.
-- Define the complete runtime manifest and package tarball contract, including the `goulart` binary, adapter assets, backend assets, and pinned backend dependency.
-- Add automated installation tests, including temporary-repository E2E paths, package-tarball smoke tests, architecture-boundary checks, and CI validation.
-- Rewrite the root README into a usable product entry point with installation, quick start, architecture, and roadmap.
+- Define a verifiable core lifecycle state model that preserves planning, review, implementation, verification, and archive STOP/gate semantics.
+- Implement `OpenSpecEngine` as the v0.2 workflow backend behind the engine boundary, including backend preparation, context/store resolution, schema/template installation, validation, and archive delegation.
+- Route installed Goulart skills through a versioned `goulart workflow` adapter bridge instead of raw `openspec` commands; do not require upstream `openspec-*` or `opsx-*` files in an initialized target repository.
+- Keep the bridge callable after an ephemeral `npx goulart-sdd init` process exits by using a persistent version-pinned package invocation in installed skills.
+- Define the complete runtime manifest and package tarball contract, including the `goulart` binary, adapter assets, backend assets, and the declared pinned backend dependency.
+- Add automated installation tests, including temporary-repository E2E paths, persistent bridge checks, package-tarball smoke tests, architecture-boundary checks, and CI validation.
+- Rewrite the root README into a usable product entry point with installation, quick start, architecture, roadmap, and the explicitly deferred uninstall/removal behavior.
 - Update Getting Started so a new user can initialize Goulart in another repository.
+- Publish and registry-verify `goulart-sdd@0.2.0` after the independent code review permits progression and before final verification, so the published artifact is included in the verification audit.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `cli-contract`: Public CLI interface definition — command names, flags, output format, error behavior, and the stable adapter bridge used by installed Goulart skills.
-- `goulart-init`: The `goulart init` command — interactive initialization flow, target repository detection, and complete file installation.
+- `cli-contract`: Public CLI interface definition — command names, flags, output format, error behavior, Node compatibility, and the versioned adapter bridge used by installed Goulart skills.
+- `goulart-init`: The `goulart init` command — interactive initialization flow, target repository detection, complete file installation, and persistent bridge setup.
 - `coding-agent-selection`: Interactive coding-agent selection and auto-detection during initialization.
-- `opencode-adapter`: OpenCode adapter installation — commands, skills, and configuration placement for the target repository.
+- `opencode-adapter`: OpenCode adapter installation — commands, core-owned skills, version-pinned bridge invocation, and configuration placement for the target repository.
 - `project-state`: Goulart-owned project configuration and state layout — `.goulart/` structure, schema references, and configuration format.
 - `safe-initialization`: Idempotent initialization — re-run behavior, user-change detection, conflict resolution, and overwrite protection.
-- `workflow-engine`: `WorkflowEngine` abstraction and core workflow service separating lifecycle policy from workflow-backend execution.
-- `openspec-engine`: `OpenSpecEngine` backend — implementation of `WorkflowEngine` that delegates to OpenSpec for v0.2 and owns all backend-specific preparation.
-- `runtime-packaging`: Complete installed-runtime and npm-package contract, including adapter assets, backend assets, archive delegation, and release smoke tests.
-- `installation-tests`: Automated installation tests — temporary-repository E2E paths, architecture boundaries, package integrity, and initialization behavior validation.
-- `product-documentation`: README rewrite and Getting Started updates — installation, quick start, workflow diagram, architecture, and agent support documentation.
+- `workflow-engine`: `WorkflowEngine` abstraction, core workflow service, versioned data contract, and verifiable lifecycle state model separating lifecycle policy from workflow-backend execution.
+- `openspec-engine`: `OpenSpecEngine` backend — implementation of `WorkflowEngine` that delegates context, stores, changes, instructions, validation, lifecycle inputs, and archive to the pinned OpenSpec dependency.
+- `runtime-packaging`: Complete installed-runtime and npm-package contract, including adapter assets, backend assets, archive delegation, Node compatibility, release smoke tests, and registry publication.
+- `installation-tests`: Automated installation tests — temporary-repository E2E paths, persistent bridge checks, architecture boundaries, package integrity, and initialization behavior validation.
+- `product-documentation`: README rewrite and Getting Started updates — installation, quick start, workflow diagram, architecture, Node compatibility, deferred uninstall behavior, and agent support documentation.
 
 ### Modified Capabilities
 
@@ -41,12 +44,12 @@ The v0.1 adapter audit exposed a release-critical gap: copying only the five Gou
 
 ## Impact
 
-- New root npm workspace manifest and lockfile.
-- New `packages/cli/` package containing the published `goulart` binary and CLI contract.
-- New `packages/core/` package for configuration, lifecycle policy, workflow service, and artifact-contract ownership.
-- New `packages/opencode-adapter/` package for OpenCode-specific assets and installation.
-- New `packages/openspec-engine/` package for backend preparation, schema/template assets, process execution, validation, and archive delegation.
-- npm package publishing: `goulart-sdd` becomes an installable package containing the complete runtime.
-- Root README and Getting Started are updated to describe the released CLI rather than planned behavior.
+- New root npm workspace manifest and lockfile with a Node.js `>=20.19.0` baseline.
+- New `packages/cli/` package containing the published `goulart` binary, CLI contract, workflow bridge, and release metadata.
+- New `packages/core/` package for configuration, lifecycle policy/state model, workflow service, versioned data contracts, and canonical methodology payload ownership.
+- New `packages/opencode-adapter/` package for OpenCode-specific commands/assets and installation.
+- New `packages/openspec-engine/` package for backend preparation, context/store resolution, schema/template assets, process execution, validation, lifecycle inputs, and archive delegation.
+- npm package publishing: `goulart-sdd@0.2.0` becomes an installable package containing the complete runtime and declaring the pinned OpenSpec dependency.
+- Root README and Getting Started are updated to describe the released CLI, Node requirement, bridge invocation, and deferred uninstall/removal behavior.
 - Existing repository-local OpenSpec schema, templates, commands, and skills remain available as development/reference assets; installed targets receive backend assets through the engine.
-- OpenSpec remains a dependency but is isolated behind the engine boundary.
+- OpenSpec remains an installed dependency but is isolated behind the engine boundary and is not vendored.

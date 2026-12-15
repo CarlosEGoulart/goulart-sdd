@@ -2,20 +2,25 @@
 
 Goulart SDD v0.1 is a repository-hosted reference implementation. All methodology files (schema, commands, and skills) live in `.opencode/` and `openspec/` within the bootstrap repository. There is no CLI, no npm package, and no way for a developer to install Goulart in another project without manually copying files.
 
-The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md` and `.opencode/skills/goulart-*/` is not a complete runtime. The current archive skill requires the upstream `openspec-archive-change` skill, all five Goulart skills invoke `openspec` directly, the skills read `openspec/config.yaml` rather than a Goulart-owned config, and a target repository would not receive the Goulart schema or templates. The v0.2 design must close those gaps while keeping OpenSpec replaceable.
+The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md` and `.opencode/skills/goulart-*/` is not a complete runtime. The current archive skill requires the upstream `openspec-archive-change` skill, all five Goulart skills invoke `openspec` directly, the skills read `openspec/config.yaml` rather than a Goulart-owned config, and a target repository would not receive the Goulart schema or templates. A second independent audit of the corrected v0.2 plan found additional gaps: an ephemeral `npx` process would not leave the bridge callable, the proposed bridge omitted context/store operations required by the existing skills, lifecycle sequencing remained non-verifiable, the JSON contract was not versioned, Node compatibility was absent, and uninstall/publication behavior was incomplete.
+
+The v0.2 design must close those gaps while keeping OpenSpec replaceable.
 
 ## Goals / Non-Goals
 
 **Goals:**
 - Deliver a `goulart` CLI published to npm with an `init` command.
 - Install a complete and deterministic OpenCode runtime into the target repository.
+- Leave a persistent, backend-neutral bridge callable after an ephemeral `npx goulart-sdd init` process exits.
 - Separate Goulart-owned state (`.goulart/`) from agent-specific files (`.opencode/`) and backend-owned state (`openspec/`).
-- Keep lifecycle policy and artifact contracts in `packages/core`.
+- Keep lifecycle policy, artifact contracts, and a verifiable stage model in `packages/core`.
 - Route every backend operation from core, CLI, and installed agent adapters through `WorkflowEngine`.
 - Implement `OpenSpecEngine` as the v0.2 backend, including backend preparation and archive delegation.
+- Preserve the existing context, store, path, gate, STOP, review, verification, and archive semantics.
 - Ensure re-initialization is safe and idempotent.
 - Provide automated unit, architecture, package, and temporary-repository E2E tests.
 - Provide a CI workflow that runs the complete validation suite.
+- Publish `goulart-sdd@0.2.0` to npm after the Goulart verification and archive gates pass.
 
 **Non-Goals:**
 - Remove OpenSpec or replace it with a native engine in v0.2.
@@ -25,6 +30,8 @@ The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md`
 - Build a GUI or web-based configuration interface.
 - Migrate existing v0.1 bootstrap users automatically.
 - Replace `.opencode` with `.agents` in this change. `.agents/skills` remains a possible future portable-skills destination; OpenCode commands remain `.opencode/commands`.
+- Provide an automated `goulart uninstall` command in v0.2. Removal is explicitly deferred and documented because deleting user-modified adapter, configuration, and backend files safely requires a separate migration/removal design.
+- Enforce branch protection, required checks, or broader CI merge policy. v0.2 adds validation CI only; broader enforcement remains deferred.
 
 ## Decisions
 
@@ -38,6 +45,12 @@ The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md`
 - Single source package: Rejected because it would make the engine boundary difficult to test and enforce.
 - Publish every workspace: Deferred because coordinated versions add release overhead without user value in v0.2.
 - Separate repositories: Rejected because cross-package changes and release coordination are disproportionate for this scope.
+
+### Runtime and toolchain baseline
+
+**Decision:** Require Node.js `>=20.19.0`, matching the pinned OpenSpec backend. The published package SHALL declare the same `engines.node` range, and the CLI SHALL emit an actionable compatibility error before initialization when the running Node version is unsupported.
+
+**Rationale:** npm cannot prevent installation on an incompatible runtime, so the package and CLI must both communicate the requirement.
 
 ### CLI framework: commander.js
 
@@ -61,11 +74,26 @@ The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md`
 - Reuse `openspec/config.yaml`: Couples Goulart configuration to one backend.
 - Store engine configuration in `.opencode/`: Makes core behavior agent-dependent.
 
-### Core ownership and workflow service
+### Core ownership and lifecycle state model
 
-**Decision:** `packages/core` owns lifecycle policy, artifact contracts, configuration, and a `WorkflowService`. The adapter package installs core-owned methodology payloads; it does not reimplement gates in adapter-specific code. `WorkflowService` is the only public core entry point used by the CLI.
+**Decision:** `packages/core` owns lifecycle policy, artifact contracts, configuration, canonical methodology payloads, and a `WorkflowService`. The adapter package installs core-owned payloads; it does not reimplement gates in adapter-specific code. `WorkflowService` is the only public core entry point used by the CLI.
 
-**Rationale:** The issue requires methodology ownership to remain in core and forbids adapters from implementing divergent policy. A service layer also gives CLI and adapters one stable call surface.
+The core SHALL expose a versioned lifecycle model with these stages:
+
+```text
+planning
+→ plan-review
+→ planning-complete
+→ implementation
+→ code-review
+→ verification
+→ archive-ready
+→ archived
+```
+
+For each change, the core evaluates the resolved artifact graph and recorded review/verification evidence to produce a `LifecycleDecision` containing the current stage, unresolved gates, and allowed next Goulart actions. The decision is derived from artifact state; it does not infer human acceptance. STOP boundaries remain explicit: the core reports the next permitted action but never advances a stage by itself.
+
+**Rationale:** The issue requires methodology ownership to remain in core and forbids adapters from implementing divergent policy. A deterministic state model preserves the STOP and gate semantics that prompt text alone cannot enforce mechanically.
 
 ### WorkflowEngine abstraction: backend primitives
 
@@ -74,39 +102,69 @@ The v0.1 adapter audit found that copying only `.opencode/commands/goulart-*.md`
 ```typescript
 interface WorkflowEngine {
   prepareBackend(root: string): Promise<BackendPreparation>;
+  getContext(storeId?: string): Promise<WorkflowContext>;
+  listStores(): Promise<StoreSummary[]>;
   createChange(name: string, schemaName: string): Promise<ChangeHandle>;
   listChanges(): Promise<ChangeSummary[]>;
   getStatus(changeName: string): Promise<ChangeStatus>;
   getInstructions(changeName: string, artifactId: string): Promise<ArtifactInstructions>;
   validateArtifact(changeName: string, artifactId: string): Promise<ValidationResult>;
-  archiveChange(changeName: string): Promise<void>;
+  archiveChange(changeName: string): Promise<ArchiveResult>;
 }
 ```
 
 - `prepareBackend`: creates or reconciles backend-owned configuration and installs the Goulart schema/templates required by the selected backend.
+- `getContext`: returns the resolved planning root, project context/rules, store selection, and planning-home information required by existing skills.
+- `listStores`: returns registered backend stores so store selection can remain explicit.
 - `createChange`: scaffolds a change from a schema.
 - `listChanges`: returns changes with structural status.
-- `getStatus`: returns the artifact dependency graph and completion state.
-- `getInstructions`: returns enriched artifact instructions.
+- `getStatus`: returns the artifact dependency graph and completion state, including resolved output paths and action context.
+- `getInstructions`: returns enriched artifact instructions, template, context, rules, and dependency information.
 - `validateArtifact`: validates artifact structure and dependency state.
-- `archiveChange`: archives a completed change and syncs delta specs.
+- `archiveChange`: archives a completed change, syncs delta specs, and returns a structured archive result.
 
 **Alternatives considered:**
 - Methodology-stage methods on the engine: Rejected because backend contracts must remain replaceable and must not own Goulart policy.
 - Direct OpenSpec imports in core: Rejected because it defeats the engine boundary.
 - Plugin system: Deferred until a second backend exists.
 
-### Stable adapter bridge: `goulart workflow`
+### Stable adapter bridge: versioned `goulart workflow` contract
 
-**Decision:** Expose a documented, machine-oriented `goulart workflow` command group. It maps one-to-one to `WorkflowService` operations and emits JSON for installed skills and future adapters.
+**Decision:** Expose a documented, machine-oriented `goulart workflow` command group. It maps one-to-one to `WorkflowService` operations and emits a versioned JSON envelope for installed skills and future adapters.
 
-Supported operations are `prepare`, `create`, `list`, `status`, `instructions`, `validate`, and `archive`. This bridge is an integration contract, not the recommended human workflow. Normal users continue to invoke the installed `goulart-*` commands.
+Supported operations are `prepare`, `context`, `stores`, `create`, `list`, `status`, `instructions`, `validate`, `lifecycle`, and `archive`. This bridge is an integration contract, not the recommended human workflow. Normal users continue to invoke the installed `goulart-*` commands.
 
-**Rationale:** The v0.1 skills need context, change creation, status, instructions, validation, and archive. Without a stable bridge they would call `openspec` directly and violate the architectural boundary. Keeping backend primitives behind one documented command avoids duplicating OpenSpec-specific process logic in every skill.
+Every operation uses this envelope:
+
+```typescript
+interface WorkflowEnvelope<T> {
+  contractVersion: 1;
+  operation: string;
+  ok: boolean;
+  data?: T;
+  error?: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+}
+```
+
+Successful adapter operations exit 0 and return `ok: true`. Failures write the same envelope with `ok: false` to stderr and exit non-zero. The operation data contracts for context, stores, create, list, status, instructions, validation, lifecycle, and archive SHALL be exported from `packages/core` and covered by contract tests. Root discovery uses the current directory or an explicit `--dir`; registered stores are selected explicitly with `--store`.
+
+**Rationale:** The v0.1 skills need context, store discovery, change creation, status, instructions, validation, lifecycle decisions, and archive. Without a stable bridge they would call `openspec` directly and violate the architectural boundary. A versioned envelope lets a future backend preserve the adapter contract.
+
+### Persistent bridge invocation after `npx init`
+
+**Decision:** Installed skills SHALL invoke the versioned package through a persistent, pinned npx launcher: `npx --yes goulart-sdd@<adapter-version> workflow ...`. The exact package version is embedded in the packaged skill payload at build time. A globally installed `goulart` remains usable manually, but is not required for the initialized target.
+
+The initializer SHALL verify this launcher in the temporary-repository E2E by invoking the workflow bridge after the one-shot `npx goulart-sdd init` process has exited. During local development before publication, repository-local skill mirrors use the local workspace launcher; a build-time synchronization test proves the packaged form differs only in the intended package locator.
+
+**Rationale:** An ephemeral npx process does not leave a binary on PATH. Re-invoking the published package by exact version provides a persistent, cross-platform adapter contract without vendoring the package or OpenSpec into the target. The version pin prevents adapter/runtime drift.
 
 ### OpenCode adapter boundary
 
-**Decision:** Install five thin commands at `.opencode/commands/goulart-*.md` and five core-owned skill payloads at `.opencode/skills/goulart-*/`. Installed skills invoke backend operations only through `goulart workflow`; they do not contain executable `openspec ...` invocations. The installer does not require upstream `openspec-*` or `opsx-*` files.
+**Decision:** Install five thin commands at `.opencode/commands/goulart-*.md` and five core-owned skill payloads at `.opencode/skills/goulart-*/`. Installed skills invoke backend operations only through the versioned Goulart package; they do not contain executable `openspec ...` invocations. The installer does not require upstream `openspec-*` or `opsx-*` files.
 
 **Rationale:** This makes the installed runtime self-contained and prevents the OpenCode adapter from bypassing the engine. `.opencode` remains the native OpenCode command location; `.agents/skills` may be added later as a separate portable-skills adapter.
 
@@ -118,29 +176,41 @@ Supported operations are `prepare`, `create`, `list`, `status`, `instructions`, 
 - OpenCode adapter: `.opencode/commands/goulart-{plan,review,apply,verify,archive}.md` and `.opencode/skills/goulart-{plan,review,apply,verify,archive}/SKILL.md`.
 - Backend-owned state managed by `OpenSpecEngine`: `openspec/config.yaml`, `openspec/schemas/goulart-sdd/schema.yaml`, and `openspec/schemas/goulart-sdd/templates/`.
 
+Backend preparation SHALL preserve user-authored backend context and rules while reconciling the schema selection and required schema/template assets. Modified managed backend files SHALL follow the same conflict policy as adapter files.
+
 **Rationale:** Backend paths remain visible as implementation details of the v0.2 backend but are created and reconciled exclusively by the engine. Adapter code does not import or hard-code them.
 
 ### Archive delegation
 
-**Decision:** `goulart-archive` delegates to `goulart workflow archive`; `OpenSpecEngine` performs the OpenSpec archive and spec-sync operation. The installed runtime does not depend on the upstream `openspec-archive-change` skill. Upstream raw commands remain development-only escape hatches and are not part of the initialized target runtime.
+**Decision:** `goulart-archive` delegates to `goulart workflow archive`; `OpenSpecEngine` performs the OpenSpec archive and spec-sync operation and returns an `ArchiveResult`. The installed runtime does not depend on the upstream `openspec-archive-change` skill. Upstream raw commands remain development-only escape hatches and are not part of the initialized target runtime.
 
 **Rationale:** This removes the v0.1 missing-skill dependency and gives archive exactly one production route through the engine.
 
 ### OpenSpec backend dependency and version
 
-**Decision:** Pin `@fission-ai/openspec` to `1.13.0` as a runtime dependency of the published CLI package. `OpenSpecEngine` resolves and invokes the package binary directly. A clear diagnostic is produced when the dependency cannot be resolved or the required version is unavailable.
+**Decision:** Declare `@fission-ai/openspec` at exact version `1.13.0` as a runtime dependency of the published CLI package. `OpenSpecEngine` resolves and invokes the installed dependency binary directly. The dependency is installed by npm at installation time and is not copied or vendored into the `goulart-sdd` tarball. A clear diagnostic is produced when the dependency cannot be resolved or the required version is unavailable.
 
-**Rationale:** The repository's schema and instructions were authored against OpenSpec 1.13.0. Pinning avoids silently changing artifact graphs or CLI semantics. Bundling the dependency also makes `npx goulart-sdd init` work without a separate global OpenSpec installation.
+**Rationale:** The repository's schema and instructions were authored against OpenSpec 1.13.0. Pinning avoids silently changing artifact graphs or CLI semantics. Declaring rather than vendoring the dependency respects the project's prohibition on forking or vendoring OpenSpec.
 
 ### Package and release contract
 
-**Decision:** `packages/cli` publishes package name `goulart-sdd`, binary `goulart`, and a tarball containing the bundled CLI, canonical methodology assets, OpenCode adapter assets, and backend schema/templates. `npm pack` and installation of the resulting tarball are mandatory release smoke tests.
+**Decision:** `packages/cli` publishes package name `goulart-sdd`, version `0.2.0`, binary `goulart`, and a tarball containing the bundled CLI, canonical methodology assets, OpenCode adapter assets, and backend schema/templates. Its manifest declares the pinned OpenSpec dependency. `npm pack`, installation of the resulting tarball, and isolated binary execution are mandatory release-smoke tests.
 
-**Rationale:** A published binary that omits runtime assets would reproduce the v0.1 manual-copy problem. Tarball-level validation is the only reliable proof that the complete runtime is publishable.
+After the independent code review permits progression and before final verification, release SHALL publish `goulart-sdd@0.2.0` with `npm publish --access public` and verify the registry metadata and executable with `npm view` plus an isolated install. Local pack/install smoke tests and the full automated suite SHALL pass before publication. Publication failure SHALL be reported without claiming release success.
+
+**Rationale:** A published binary that omits runtime assets would reproduce the v0.1 manual-copy problem. Tarball-level validation is the only reliable proof that the complete runtime is publishable; registry verification proves the user-facing acceptance path.
+
+### Uninstall/removal deferral
+
+**Decision:** v0.2 SHALL NOT implement an automated uninstall command. README and Getting Started SHALL document the files v0.2 owns, the manual removal steps, and the rationale: v0.2 cannot safely distinguish user-modified adapter, configuration, schema, template, and change artifacts, so automated deletion risks data loss. A future removal change SHALL define provenance-aware deletion and migration behavior.
+
+**Rationale:** The issue explicitly permits documented deferral and this is safer than a destructive best-effort command.
 
 ### Testing strategy: layered automated validation
 
-**Decision:** Use unit tests for config, installer, policy, and engine behavior; architecture tests for source and installed-prompt boundaries; temporary-repository E2E tests for initialization and workflow-bridge operations; and npm-tarball smoke tests for global and `npx`-equivalent execution. A GitHub Actions workflow runs the complete suite.
+**Decision:** Use unit tests for config, installer, policy, lifecycle evaluation, and engine behavior; architecture tests for source and installed-prompt boundaries; temporary-repository E2E tests for initialization, persistent bridge invocation, and workflow-bridge operations; and npm-tarball smoke tests for isolated execution. A GitHub Actions workflow runs the complete suite on Node.js 20.19 or newer.
+
+The CI workflow is validation-only in v0.2. It does not configure branch protection, required checks, automatic merge, or broader enforcement.
 
 **Rationale:** File-existence tests alone missed the v0.1 archive dependency and direct backend calls. The revised suite validates the packaged runtime and its boundaries.
 
@@ -152,11 +222,15 @@ Mitigation: The CLI and adapter never expose raw backend commands; backend files
 
 [Risk] The methodology skills are prompts and cannot provide the same deterministic enforcement as compiled policy.
 
-Mitigation: Core owns lifecycle and artifact contracts, adapter tests prohibit divergent policy, and the workflow bridge centralizes backend execution.
+Mitigation: Core owns lifecycle and artifact contracts and exposes a deterministic lifecycle decision; adapter tests prohibit divergent policy, and the workflow bridge centralizes backend execution.
 
 [Risk] Pinning OpenSpec 1.13.0 delays upstream compatibility fixes.
 
 Mitigation: The engine boundary provides a controlled upgrade point and the dependency version is explicit in diagnostics and documentation.
+
+[Risk] Re-invoking a pinned package through npx may require network access on an uncached machine.
+
+Mitigation: The package is cached by npm after first use; users may install the same pinned package globally for offline or lower-latency operation. The bridge contract remains identical.
 
 [Risk] Bundling internal workspaces complicates source maps and package debugging.
 
@@ -168,7 +242,11 @@ Mitigation: Use content hashing rather than timestamps and test explicit conflic
 
 [Risk] Full model-driven lifecycle execution is not deterministic in CI.
 
-Mitigation: Automated E2E covers installation, packaged CLI behavior, backend bridge operations, and prompt boundaries; model-driven lifecycle remains covered by Goulart dogfooding and human evaluation.
+Mitigation: Automated E2E covers installation, packaged CLI behavior, backend bridge operations, lifecycle decisions, and prompt boundaries; model-driven lifecycle remains covered by Goulart dogfooding and human evaluation.
+
+[Risk] Publishing to npm is irreversible for a given version.
+
+Mitigation: Run pack/install smoke tests and the full verification gate first; publish only version `0.2.0` once and verify the registry result.
 
 ## Open Questions
 

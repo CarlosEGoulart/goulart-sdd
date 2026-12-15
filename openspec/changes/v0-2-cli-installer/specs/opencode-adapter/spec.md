@@ -23,18 +23,25 @@ The OpenCode adapter SHALL install core-owned lifecycle and artifact-contract pa
 - **THEN** their methodology content is identical and the adapter only supplies OpenCode-specific paths or wrappers
 
 ### Requirement: Installed skills do not invoke the backend directly
-Installed Goulart skills SHALL invoke backend operations only through the documented `goulart workflow` bridge and SHALL NOT contain executable `openspec ...` invocations.
+Installed Goulart skills SHALL invoke backend operations only through the versioned Goulart package bridge and SHALL NOT contain executable `openspec ...` invocations.
 
 #### Scenario: No raw OpenSpec invocation
 - **WHEN** all installed Goulart skill files are scanned
 - **THEN** no file contains a direct `openspec` command invocation
+
+### Requirement: Installed skills use a persistent pinned bridge invocation
+Installed Goulart skills SHALL invoke `goulart-sdd@<adapter-version>` through a non-interactive package runner so that the bridge remains available without a global installation.
+
+#### Scenario: Pinned package invocation
+- **WHEN** an installed skill payload is inspected
+- **THEN** its backend operations use the adapter version's pinned Goulart package and do not depend on a temporary PATH entry from the init process
 
 ### Requirement: Adapter runtime is self-contained
 The installed OpenCode runtime SHALL NOT require upstream `openspec-*` skills or `opsx-*` commands for any Goulart lifecycle stage.
 
 #### Scenario: Archive dependency absent
 - **WHEN** the installed runtime contains only Goulart commands and skills
-- **THEN** the archive stage delegates through `goulart workflow archive` and remains available
+- **THEN** the archive stage delegates through the Goulart workflow bridge and remains available
 
 ### Requirement: Adapter files are versioned
 The installer SHALL record the installed adapter version in `.goulart/config.yaml`.

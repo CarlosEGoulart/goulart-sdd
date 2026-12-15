@@ -22,6 +22,14 @@ The initializer SHALL NOT silently overwrite files that the user has modified.
 - **WHEN** an adapter command or skill file has been modified
 - **THEN** re-init prompts the user for that file specifically
 
+#### Scenario: Modified backend assets preserved
+- **WHEN** a managed backend schema or template file has been modified
+- **THEN** re-init prompts the user for that file specifically and does not silently overwrite it
+
+#### Scenario: User backend context preserved
+- **WHEN** backend-owned configuration contains user-authored context or rules
+- **THEN** re-init preserves those values while reconciling only the fields required by the current backend version
+
 ### Requirement: Init is idempotent for unmodified state
 The initializer SHALL produce identical output when run twice without user changes in between.
 
