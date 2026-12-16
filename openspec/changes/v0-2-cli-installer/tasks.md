@@ -15,7 +15,7 @@
 
 ## 1. Workspace and Package Foundation
 
-- [ ] 1.1 Create the root npm workspace manifest, lockfile, Node `>=20.19.0` engines baseline, TypeScript/Vitest/tsup configuration, and the four package manifests so only `packages/cli` publishes as `goulart-sdd@0.2.0` with binary `goulart` and exact dependency `@fission-ai/openspec: 1.13.0`. RED: add `packages/cli/test/pack.test.ts::packageMetadataIsDeterministic` first and confirm it fails for the missing manifest; GREEN: add the manifests and toolchain; REFACTOR: centralize shared version/config values; verify the test and `npm install` pass. Primary coverage: TP-113.
+- [x] 1.1 Create the root npm workspace manifest, lockfile, Node `>=20.19.0` engines baseline, TypeScript/Vitest/tsup configuration, and the four package manifests so only `packages/cli` publishes as `goulart-sdd@0.2.0` with binary `goulart` and exact dependency `@fission-ai/openspec: 1.13.0`. RED: add `packages/cli/test/pack.test.ts::packageMetadataIsDeterministic` first and confirm it fails for the missing manifest; GREEN: add the manifests and toolchain; REFACTOR: centralize shared version/config values; verify the test and `npm install` pass. Primary coverage: TP-113.
 
 - [ ] 1.2 Create `packages/core`, `packages/opencode-adapter`, and `packages/openspec-engine` as internal workspaces and configure the CLI build to bundle them while externalizing runtime third-party dependencies. RED: add `packages/cli/test/pack.test.ts::isolatedInstallResolvesNoWorkspacePackages` first and confirm the unpublished-workspace failure; GREEN: configure source imports/`noExternal` and package boundaries; REFACTOR: keep one composition root; verify the test and bundle inspection pass. Primary coverage: TP-044. Related coverage: TP-122.
 

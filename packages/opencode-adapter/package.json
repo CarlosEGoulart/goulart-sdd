@@ -1,0 +1,26 @@
+{
+  "name": "@goulart-sdd/opencode-adapter",
+  "version": "0.2.0",
+  "private": true,
+  "description": "OpenCode adapter for Goulart SDD",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --out-dir dist",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@goulart-sdd/core": "0.2.0"
+  }
+}
