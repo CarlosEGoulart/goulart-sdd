@@ -70,7 +70,7 @@ After the independent code review and complete local release-smoke suite permit 
 - **THEN** the installed `goulart` binary executes from registry-resolved files
 
 ### Requirement: Release order is canonical
-The release process SHALL execute code review, complete local release-smoke validation, public publication, public-registry verification, final Goulart verification, and archive in that order. A failed public publication or registry verification SHALL block final verification and archive.
+The release process SHALL execute code review, complete local release-smoke validation, public publication, public-registry verification, final Goulart verification, and archive in that order. Public publication and public-registry validation SHALL be release operations after code review rather than pre-review implementation-task checkboxes. A failed public publication or registry verification SHALL block final verification and archive.
 
 #### Scenario: Canonical release sequence
 - **WHEN** the release process is ready after code review permits progression

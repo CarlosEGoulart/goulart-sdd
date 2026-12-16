@@ -356,7 +356,7 @@ The canonical release order is:
 5. Final Goulart verification audits the published artifact and all test-plan evidence.
 6. Archive proceeds only from a fresh `PASS` verification result.
 
-Publication failure SHALL be reported without claiming release success. If final verification finds a defect in the already-published artifact, archive remains blocked and the corrective release uses a new version; npm versions are not silently reused or overwritten.
+Publication failure SHALL be reported without claiming release success. Public publication and public-registry validation are release operations after code review, not implementation-task checkboxes that must predate code review; their evidence is produced before final verification. If final verification finds a defect in the already-published artifact, archive remains blocked and the corrective release uses a new version; npm versions are not silently reused or overwritten.
 
 **Rationale:** A published binary that omits runtime assets would reproduce the v0.1 manual-copy problem. Tarball-level and local-registry validation are the strongest pre-publication proofs; public-registry verification proves the user-facing acceptance path; final verification includes that public artifact before archive.
 
