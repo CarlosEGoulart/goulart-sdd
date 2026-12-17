@@ -17,9 +17,33 @@ import {
  * Goulart actions and permitted mutating bridge operations. `LIFECYCLE_TRANSITIONS`
  * is the single ordered precedence over the structural evidence: the first
  * transition whose entry evidence holds determines the stage. Both are read by
- * `evaluateLifecycle` and by the future `assertAllowed` gate check, so policy
- * exists in exactly one place.
+ * `evaluateLifecycle` and by the `assertAllowed` gate check, so policy exists
+ * in exactly one place.
  */
+
+/**
+ * The centralized vocabulary of mutating bridge operations evaluated by the
+ * lifecycle gate check. `LIFECYCLE_STAGES` and `assertAllowed` both use this
+ * single definition, so mutating action names exist in exactly one place.
+ */
+export const WORKFLOW_MUTATING_OPERATIONS = [
+  "prepare",
+  "create",
+  "archive",
+] as const;
+
+/** A mutating bridge operation name from the centralized vocabulary. */
+export type WorkflowMutatingOperation =
+  (typeof WORKFLOW_MUTATING_OPERATIONS)[number];
+
+/**
+ * Operations that remain idempotent setup outside the change lifecycle: they
+ * are permitted at every stage and never advance a stage (design.md:
+ * "prepare remains an idempotent setup operation outside the change
+ * lifecycle").
+ */
+export const IDEMPOTENT_SETUP_OPERATIONS: readonly WorkflowMutatingOperation[] =
+  ["prepare"];
 
 /** One stage entry of the single-source lifecycle stage definition. */
 export interface LifecycleStageDefinition {
@@ -27,7 +51,7 @@ export interface LifecycleStageDefinition {
   /** Allowed next Goulart methodology actions reported in `allowedActions`. */
   readonly allowedActions: readonly string[];
   /** Mutating bridge operations the stage permits (gate-check input). */
-  readonly mutatingBridgeOperations: readonly string[];
+  readonly mutatingBridgeOperations: readonly WorkflowMutatingOperation[];
 }
 
 /**

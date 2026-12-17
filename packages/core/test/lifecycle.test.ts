@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertAllowed,
   evaluateLifecycle,
+  WorkflowGateError,
   type CodeReviewEvidence,
   type LifecycleEvidence,
   type PlanningArtifactCompleteness,
@@ -302,5 +304,135 @@ describe("lifecycle stage table", () => {
     expect(decision.allowedActions).toEqual([]);
     expect(decision.unresolvedGates).toEqual([]);
     expect(decision.evidence).toMatchObject({ archived: true });
+  });
+});
+
+describe("mutating operation gate checks", () => {
+  /**
+   * Task 3.2 coverage (primary TP-145, related TP-146 and TP-147) over
+   * `specs/workflow-engine/spec.md` requirement "Mutating operations enforce
+   * lifecycle gates". The gate check is the single deterministic core
+   * precondition used before a mutating operation: `create` only in
+   * `planning`, `archive` only in `archive-ready`, and `prepare` as an
+   * idempotent setup operation outside the stage change. Rejection returns a
+   * stable GATE_BLOCKED error and performs no mutation.
+   */
+
+  /** Captures the GATE_BLOCKED error thrown by a rejected gate check. */
+  function captureGateError(run: () => void): WorkflowGateError {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(WorkflowGateError);
+      return error as WorkflowGateError;
+    }
+    throw new Error("Expected the lifecycle gate check to reject the operation.");
+  }
+
+  it("rejectsPrematureCreate", () => {
+    // create is permitted only in the planning stage.
+    const implementation = evaluateLifecycle(
+      lifecycleEvidence({ taskState: { total: 52, checked: 3 } }),
+    );
+    expect(implementation.stage).toBe("implementation");
+
+    const decisionSnapshot = JSON.stringify(implementation);
+    const error = captureGateError(() => assertAllowed("create", implementation));
+    expect(error.code).toBe("GATE_BLOCKED");
+    expect(error.details).toMatchObject({
+      action: "create",
+      stage: "implementation",
+      unresolvedGateIds: ["TASKS_PENDING"],
+    });
+    // Rejection mutates nothing: the decision stays byte-identical, and no
+    // change is created because the gate rejects before any operation runs.
+    expect(JSON.stringify(implementation)).toBe(decisionSnapshot);
+
+    // create is permitted in planning, even while the change has no scope yet.
+    const planning = evaluateLifecycle(
+      lifecycleEvidence({ changeExists: false }),
+    );
+    expect(planning.stage).toBe("planning");
+    expect(() => assertAllowed("create", planning)).not.toThrow();
+
+    // prepare remains an idempotent setup operation permitted outside the
+    // stage change, including stages where create is blocked.
+    expect(() => assertAllowed("prepare", implementation)).not.toThrow();
+  });
+
+  it("rejectsPrematureArchive", () => {
+    // archive is permitted only in archive-ready, which requires a consistent
+    // fresh PASS verification result.
+    const verification = evaluateLifecycle(
+      lifecycleEvidence({ taskState: { total: 52, checked: 52 }, verify: null }),
+    );
+    expect(verification.stage).toBe("verification");
+
+    const decisionSnapshot = JSON.stringify(verification);
+    const error = captureGateError(() => assertAllowed("archive", verification));
+    expect(error.code).toBe("GATE_BLOCKED");
+    expect(error.details).toMatchObject({
+      action: "archive",
+      stage: "verification",
+      unresolvedGateIds: ["VERIFY_NOT_PERMISSIVE"],
+    });
+    // The rejection performs no backend archive mutation: the decision and
+    // its evidence stay byte-identical.
+    expect(JSON.stringify(verification)).toBe(decisionSnapshot);
+
+    // archive is permitted once verify records a consistent fresh PASS.
+    const archiveReady = evaluateLifecycle(
+      lifecycleEvidence({ taskState: { total: 52, checked: 52 } }),
+    );
+    expect(archiveReady.stage).toBe("archive-ready");
+    expect(() => assertAllowed("archive", archiveReady)).not.toThrow();
+
+    // A stale PASS does not reach archive-ready, so archive stays blocked.
+    const stale = evaluateLifecycle(
+      lifecycleEvidence({
+        taskState: { total: 52, checked: 52 },
+        verify: {
+          decision: "PASS",
+          blockingFindingCount: 0,
+          warningCount: 0,
+          fresh: false,
+        },
+      }),
+    );
+    expect(stale.stage).toBe("verification");
+    expect(() => assertAllowed("archive", stale)).toThrow(WorkflowGateError);
+  });
+
+  it("reportsUnresolvedGates", () => {
+    // The rejection data identifies the current stage and the unresolved gate
+    // ids reported by the decision, in deterministic order.
+    const planReviewStage = evaluateLifecycle(
+      lifecycleEvidence({ planReview: null }),
+    );
+    expect(planReviewStage.stage).toBe("plan-review");
+
+    const error = captureGateError(() => assertAllowed("create", planReviewStage));
+    expect(error.code).toBe("GATE_BLOCKED");
+    expect(error.details).toMatchObject({
+      action: "create",
+      stage: "plan-review",
+      unresolvedGateIds: planReviewStage.unresolvedGates.map((gate) => gate.id),
+    });
+    expect(error.details).toMatchObject({
+      unresolvedGateIds: ["PLAN_REVIEW_NOT_PERMISSIVE"],
+    });
+
+    // The verification stage reports its own unresolved gate for a blocked
+    // archive request.
+    const verification = evaluateLifecycle(
+      lifecycleEvidence({ taskState: { total: 52, checked: 52 }, verify: null }),
+    );
+    const archiveError = captureGateError(() =>
+      assertAllowed("archive", verification),
+    );
+    expect(archiveError.details).toMatchObject({
+      stage: "verification",
+      unresolvedGateIds: ["VERIFY_NOT_PERMISSIVE"],
+    });
   });
 });
