@@ -1,5 +1,8 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const repositoryRoot = process.cwd();
@@ -74,6 +77,129 @@ describe("CLI package metadata", () => {
         private: true,
         engines: { node: workspaceNodeEngine },
       });
+    }
+  });
+});
+
+describe("CLI package isolation", () => {
+  it("isolatedInstallResolvesNoWorkspacePackages", async () => {
+    const cliManifest = await readJson(packageManifestPaths.cli);
+    const dependencies = (cliManifest.dependencies ?? {}) as Record<string, string>;
+    const devDependencies = (cliManifest.devDependencies ?? {}) as Record<string, string>;
+    const allDependencyNames = [
+      ...Object.keys(dependencies),
+      ...Object.keys(devDependencies),
+    ];
+
+    expect(
+      allDependencyNames.filter((name) => name.startsWith("@goulart-sdd/")),
+    ).toEqual([]);
+    expect(dependencies["@fission-ai/openspec"]).toBe("1.13.0");
+    expect(dependencies.commander).toBe("14.0.3");
+
+    const cliSource = await readFile(
+      resolve(repositoryRoot, "packages/cli/src/index.ts"),
+      "utf8",
+    );
+    const internalImports = [...cliSource.matchAll(
+      /from\s+["'](@goulart-sdd\/[^"']+)["']/g,
+    )].map((match) => match[1]);
+
+    expect(new Set(internalImports)).toEqual(
+      new Set([
+        "@goulart-sdd/core",
+        "@goulart-sdd/opencode-adapter",
+        "@goulart-sdd/openspec-engine",
+      ]),
+    );
+
+    const workRoot = await mkdtemp(join(tmpdir(), "goulart-pack-"));
+    try {
+      const packOutput = execFileSync(
+        "npm",
+        [
+          "pack",
+          "--workspace",
+          "goulart-sdd",
+          "--pack-destination",
+          workRoot,
+          "--json",
+        ],
+        {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+        },
+      );
+      const packReports = JSON.parse(
+        packOutput,
+      ) as Array<{ filename: string }>;
+      expect(packReports).toHaveLength(1);
+
+      const prefix = resolve(workRoot, "prefix");
+      execFileSync(
+        "npm",
+        [
+          "install",
+          "--prefix",
+          prefix,
+          join(workRoot, packReports[0]?.filename ?? ""),
+          "--omit=dev",
+          "--no-audit",
+          "--no-fund",
+          "--ignore-scripts",
+        ],
+        {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+        },
+      );
+
+      const installedPackageRoot = resolve(
+        prefix,
+        "node_modules/goulart-sdd",
+      );
+      const installedManifest = await readJson(
+        resolve(installedPackageRoot, "package.json"),
+      );
+      expect(installedManifest.dependencies).toMatchObject({
+        "@fission-ai/openspec": "1.13.0",
+        commander: "14.0.3",
+      });
+      expect(
+        [
+          ...Object.keys((installedManifest.dependencies ?? {}) as object),
+          ...Object.keys((installedManifest.devDependencies ?? {}) as object),
+        ].filter((name) => name.startsWith("@goulart-sdd/")),
+      ).toEqual([]);
+
+      const bundle = await readFile(
+        resolve(installedPackageRoot, "dist/cli.js"),
+        "utf8",
+      );
+      expect(bundle).not.toMatch(/from\s+["']@goulart-sdd\//);
+      expect(bundle).not.toMatch(/require\(["']@goulart-sdd\//);
+
+      const installedEntry = resolve(installedPackageRoot, "dist/cli.js");
+      const resolution = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import(${JSON.stringify(
+            pathToFileURL(installedEntry).href,
+          )}).then(() => process.stdout.write("resolved"))`,
+        ],
+        {
+          cwd: prefix,
+          encoding: "utf8",
+          stdio: "pipe",
+        },
+      );
+      expect(resolution).toBe("resolved");
+    } finally {
+      await rm(workRoot, { recursive: true, force: true });
     }
   });
 });

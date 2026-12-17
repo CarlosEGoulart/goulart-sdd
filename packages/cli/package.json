@@ -24,10 +24,5 @@
   "dependencies": {
     "@fission-ai/openspec": "1.13.0",
     "commander": "14.0.3"
-  },
-  "devDependencies": {
-    "@goulart-sdd/core": "0.2.0",
-    "@goulart-sdd/opencode-adapter": "0.2.0",
-    "@goulart-sdd/openspec-engine": "0.2.0"
   }
 }

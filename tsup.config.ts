@@ -13,5 +13,9 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   noExternal: [/^@goulart-sdd\//],
-  external: ["@fission-ai/openspec"],
+  external: ["@fission-ai/openspec", "commander"],
+  banner: {
+    js: "#!/usr/bin/env node",
+  },
+  onSuccess: "node -e \"console.log('CLI build complete')\"",
 });

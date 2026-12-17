@@ -6,16 +6,16 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
     }
   },
+  "files": [
+    "src/"
+  ],
   "engines": {
     "node": ">=20.19.0"
   },
-  "files": [
-    "dist/"
-  ],
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --out-dir dist",
     "test": "vitest run"
