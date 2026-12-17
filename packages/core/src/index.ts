@@ -3,3 +3,4 @@ export const corePackageBoundary = "@goulart-sdd/core" as const;
 export * from "./methodology/assets.js";
 export * from "./contracts/index.js";
 export * from "./config/index.js";
+export * from "./workflow/engine.js";
