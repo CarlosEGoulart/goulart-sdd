@@ -1,10 +1,21 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_WORKFLOW_ENGINE, type GoulartConfig } from "@goulart-sdd/core";
+import {
+  DEFAULT_WORKFLOW_ENGINE,
+  WORKFLOW_NO_SCOPE_ERROR_CODE,
+  type GoulartConfig,
+} from "@goulart-sdd/core";
 import {
   BACKEND_PACKAGE_NAME,
   BACKEND_REQUIRED_VERSION,
@@ -13,22 +24,27 @@ import {
   resolveBackendDependency,
   resolveWorkflowEngine,
   runBackend,
+  type BackendRunPorts,
   type BackendSpawnOptions,
   type ResolvedBackendDependency,
 } from "@goulart-sdd/openspec-engine";
 
 /**
  * Engine package tests for resolving the pinned backend dependency (Task 5.1;
- * TP-067 through TP-070) and for deterministic backend process execution
- * (Task 5.2; TP-081 and TP-082).
+ * TP-067 through TP-070), deterministic backend process execution (Task 5.2;
+ * TP-081 and TP-082), and scope/context/store delegation (Task 5.3; TP-076
+ * and TP-077).
  *
- * Backend command operations are deliberately out of scope here; they belong
- * to the later engine tasks. The resolver is exercised both against the real
- * installed workspace dependency and against injected resolution mocks so
- * missing/mismatched installs stay hermetic. The execution tests run the real
- * installed binary without any global executable on PATH and exercise the
- * spawn boundary through an injected port so argument/cwd/shell handling stays
- * hermetic.
+ * Change creation/list/status/instructions/validation/archive delegation
+ * stays out of scope here; it belongs to the later engine tasks (5.4–5.7).
+ * The resolver is exercised both against the real installed workspace
+ * dependency and against injected resolution mocks so missing/mismatched
+ * installs stay hermetic. The execution tests run the real installed binary
+ * without any global executable on PATH and exercise the spawn boundary
+ * through an injected port so argument/cwd/shell handling stays hermetic. The
+ * delegation tests do the same for the real `context --json` /
+ * `store list --json` commands, plus a real-binary integration section
+ * against this workspace (an OpenSpec root with the pinned backend installed).
  */
 
 /** Resolution anchor for real module-graph resolution: this test file's path. */
@@ -37,6 +53,15 @@ const resolveFrom = fileURLToPath(import.meta.url);
 function captureError(run: () => unknown): unknown {
   try {
     run();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
+async function captureAsyncError(run: Promise<unknown>): Promise<unknown> {
+  try {
+    await run;
   } catch (error) {
     return error;
   }
@@ -278,4 +303,416 @@ describe("backend process execution", () => {
     expect(result.exitCode).toBe(0);
     expect(result.signal).toBeNull();
   });
+});
+
+/**
+ * One canned backend execution outcome replayed through the injected spawn
+ * port. Sequential calls consume the canned runs in order.
+ */
+interface ScriptedBackendRun {
+  readonly stdout: string;
+  readonly stderr?: string;
+  readonly exitCode?: number;
+}
+
+interface ScriptedSpawnCall {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly options: BackendSpawnOptions;
+}
+
+/**
+ * Builds an injected spawn port replaying canned JSON outcomes so delegation
+ * assertions stay hermetic while still exercising the real Task 5.2 runner
+ * (argument arrays, cwd, shell:false, stdout capture, JSON parsing).
+ */
+function createScriptedBackendRunner(
+  canned: ScriptedBackendRun | readonly ScriptedBackendRun[],
+): {
+  readonly ports: BackendRunPorts;
+  readonly calls: ScriptedSpawnCall[];
+} {
+  const runs: readonly ScriptedBackendRun[] = Array.isArray(canned)
+    ? canned
+    : [canned];
+  const calls: ScriptedSpawnCall[] = [];
+  let index = 0;
+  const ports: BackendRunPorts = {
+    spawn: (command, args, options) => {
+      calls.push({ command, args, options });
+      const run = runs[Math.min(index, runs.length - 1)] as ScriptedBackendRun;
+      index += 1;
+      const child = new FakeBackendChildProcess();
+      // Emit after the runner has attached its listeners (spawn returns
+      // before the runner subscribes to stdout/stderr/close).
+      queueMicrotask(() => {
+        child.stdout?.emit("data", run.stdout);
+        if (run.stderr !== undefined) {
+          child.stderr?.emit("data", run.stderr);
+        }
+        child.emit("close", run.exitCode ?? 0, null);
+      });
+      return child;
+    },
+  };
+  return { ports, calls };
+}
+
+/** The repository root: this workspace is an OpenSpec root for real runs. */
+const repoRoot = resolvePath(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "..",
+);
+
+describe("backend operation delegation (Task 5.3)", () => {
+  it(
+    "delegatesScopeResolution",
+    async () => {
+      // TP-076: scope resolution delegates to the real OpenSpec context
+      // discovery command and returns the authoritative root/store id.
+      const requestedRoot = mkdtempSync(join(tmpdir(), "goulart-engine-scope-"));
+      try {
+        // 1. Explicit root without store: `context --json` runs through the
+        //    deterministic runner with the requested directory as cwd.
+        const nearest = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: {
+              path: "/resolved/authoritative/root",
+              source: "nearest",
+              role: "openspec_root",
+            },
+            members: [],
+            status: [],
+          }),
+        });
+        const scope = await new OpenSpecEngine({ ports: nearest.ports }).resolveScope(
+          { root: requestedRoot },
+        );
+
+        expect(nearest.calls).toHaveLength(1);
+        const [nearestCall] = nearest.calls;
+        expect(nearestCall?.command).toBe(process.execPath);
+        expect(nearestCall?.options.shell).toBe(false);
+        expect(nearestCall?.options.cwd).toBe(requestedRoot);
+        expect(nearestCall?.args.slice(1)).toEqual(["context", "--json"]);
+        expect(scope.rootPath).toBe("/resolved/authoritative/root");
+        expect(scope.storeId).toBeUndefined();
+
+        // 2. Explicit store: the resolved --store id is forwarded and the
+        //    backend-echoed store_id becomes the authoritative scope store.
+        const withStore = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: {
+              path: "/stores/st-1",
+              source: "store",
+              store_id: "st-1",
+              role: "openspec_root",
+            },
+            members: [],
+            status: [],
+          }),
+        });
+        const storeScope = await new OpenSpecEngine({ ports: withStore.ports }).resolveScope(
+          { root: requestedRoot, storeId: "st-1" },
+        );
+
+        expect(withStore.calls).toHaveLength(1);
+        expect(withStore.calls[0]?.args.slice(1)).toEqual([
+          "context",
+          "--json",
+          "--store",
+          "st-1",
+        ]);
+        expect(storeScope).toEqual({ rootPath: "/stores/st-1", storeId: "st-1" });
+
+        // 3. `no_openspec_root`: the structured backend failure is preserved
+        //    as the stable NO_SCOPE error with its diagnostics.
+        const noRoot = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: null,
+            members: [],
+            status: [
+              {
+                severity: "error",
+                code: "no_openspec_root",
+                message: "No OpenSpec root found from the current directory.",
+                target: "openspec.root",
+                fix: "Run openspec init to create a root here.",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const noRootError = await captureAsyncError(
+          new OpenSpecEngine({ ports: noRoot.ports }).resolveScope({
+            root: requestedRoot,
+          }),
+        );
+
+        expect(noRootError).toBeInstanceOf(Error);
+        expect(noRootError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect((noRootError as Error).message).toContain(
+          "No OpenSpec root found from the current directory.",
+        );
+        const noRootDetails = (
+          noRootError as { details?: { diagnostics?: Array<{ code?: string }> } }
+        ).details;
+        expect(
+          noRootDetails?.diagnostics?.some(
+            (diagnostic) => diagnostic.code === "no_openspec_root",
+          ),
+        ).toBe(true);
+
+        // 4. Invalid store: `unknown_store` also preserves NO_SCOPE.
+        const unknownStore = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: null,
+            members: [],
+            status: [
+              {
+                severity: "error",
+                code: "unknown_store",
+                message: "Unknown store 'ghost'. Registered stores: alpha.",
+                target: "store.id",
+                fix: "Pass a registered store id, or run openspec store list.",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const unknownStoreError = await captureAsyncError(
+          new OpenSpecEngine({ ports: unknownStore.ports }).resolveScope({
+            root: requestedRoot,
+            storeId: "ghost",
+          }),
+        );
+
+        expect(unknownStoreError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+
+        // 5. Missing requested root: NO_SCOPE without consulting the backend
+        //    (no backend mutation for an unusable scope request).
+        const missingRoot = createScriptedBackendRunner({ stdout: "{}" });
+        const missingRootError = await captureAsyncError(
+          new OpenSpecEngine({ ports: missingRoot.ports }).resolveScope({
+            root: join(requestedRoot, "does-not-exist"),
+          }),
+        );
+
+        expect(missingRootError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(missingRoot.calls).toHaveLength(0);
+
+        // 6. Real integration with the installed backend binary: this
+        //    workspace is an OpenSpec root and @fission-ai/openspec 1.13.0 is
+        //    installed, so the real command resolves the authoritative root.
+        expect(
+          existsSync(join(repoRoot, "openspec")),
+          "this workspace must be an OpenSpec root for the real-backend integration",
+        ).toBe(true);
+        const realScope = await new OpenSpecEngine().resolveScope({
+          root: repoRoot,
+        });
+        expect(realScope.rootPath).toBe(realpathSync(repoRoot));
+      } finally {
+        rmSync(requestedRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "delegatesContextAndStoreOperations",
+    async () => {
+      // TP-077: context and store discovery delegate to the real OpenSpec
+      // commands and normalize into the core contracts without inventing
+      // unavailable fields.
+      const scopeRoot = mkdtempSync(join(tmpdir(), "goulart-engine-ctx-"));
+      try {
+        // Backend-owned project config with user-authored context and rules
+        // (the real OpenSpec layout the engine normalizes from).
+        mkdirSync(join(scopeRoot, "openspec"));
+        writeFileSync(
+          join(scopeRoot, "openspec", "config.yaml"),
+          [
+            "schema: goulart-sdd",
+            'context: "Goulart SDD project context for normalization tests."',
+            "rules:",
+            "  specs:",
+            "    - Use SHALL or MUST for normative requirements.",
+            "  tasks:",
+            "    - Keep tasks small.",
+            "",
+          ].join("\n"),
+        );
+
+        // 1. getContext delegates `context --json` in the resolved scope root
+        //    and normalizes to the contract-version-1 WorkflowContext shape.
+        const contextRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: {
+              path: scopeRoot,
+              source: "nearest",
+              store_id: "st-9",
+              role: "openspec_root",
+            },
+            members: [],
+            status: [],
+          }),
+        });
+        const context = await new OpenSpecEngine({ ports: contextRun.ports }).getContext(
+          { rootPath: scopeRoot, storeId: "st-9" },
+        );
+
+        expect(contextRun.calls).toHaveLength(1);
+        expect(contextRun.calls[0]?.command).toBe(process.execPath);
+        expect(contextRun.calls[0]?.options.shell).toBe(false);
+        expect(contextRun.calls[0]?.options.cwd).toBe(scopeRoot);
+        expect(contextRun.calls[0]?.args.slice(1)).toEqual([
+          "context",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(context).toEqual({
+          rootPath: scopeRoot,
+          storeId: "st-9",
+          planningHome: {
+            kind: "repo",
+            root: scopeRoot,
+            changesDir: join(scopeRoot, "openspec", "changes"),
+          },
+          projectContext: "Goulart SDD project context for normalization tests.",
+          rules: {
+            specs: ["Use SHALL or MUST for normative requirements."],
+            tasks: ["Keep tasks small."],
+          },
+          backend: { name: "openspec", version: "1.13.0" },
+        });
+
+        // 2. listStores delegates `store list --json` (no --store selector
+        //    exists for it in OpenSpec 1.13.0) in the resolved scope root and
+        //    mirrors the real store fields without inventing any.
+        const storesRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            stores: [
+              {
+                id: "alpha",
+                root: "/stores/alpha",
+                metadata_path: "/stores/alpha/.openspec",
+              },
+              { id: "beta", root: "/stores/beta" },
+            ],
+            status: [],
+          }),
+        });
+        const stores = await new OpenSpecEngine({ ports: storesRun.ports }).listStores({
+          rootPath: scopeRoot,
+        });
+
+        expect(storesRun.calls).toHaveLength(1);
+        expect(storesRun.calls[0]?.options.cwd).toBe(scopeRoot);
+        expect(storesRun.calls[0]?.args.slice(1)).toEqual([
+          "store",
+          "list",
+          "--json",
+        ]);
+        expect(stores).toEqual([
+          { id: "alpha", root: "/stores/alpha", metadataPath: "/stores/alpha/.openspec" },
+          { id: "beta", root: "/stores/beta" },
+        ]);
+        expect(
+          Object.prototype.hasOwnProperty.call(stores[1], "metadataPath"),
+        ).toBe(false);
+
+        // 3. Invalid scope: NO_SCOPE is reported before any backend execution.
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidContextError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).getContext({
+            rootPath: "   ",
+          }),
+        );
+        expect(invalidContextError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        const invalidStoresError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).listStores({
+            rootPath: "",
+          }),
+        );
+        expect(invalidStoresError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 4. Structured backend failure in getContext (the scope root is no
+        //    longer a valid OpenSpec root) preserves NO_SCOPE diagnostics.
+        const vanishedRoot = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            root: null,
+            members: [],
+            status: [
+              {
+                severity: "error",
+                code: "no_openspec_root",
+                message: "No OpenSpec root found from the current directory.",
+                target: "openspec.root",
+                fix: "Run openspec init to create a root here.",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const vanishedRootError = await captureAsyncError(
+          new OpenSpecEngine({ ports: vanishedRoot.ports }).getContext({
+            rootPath: scopeRoot,
+          }),
+        );
+        expect(vanishedRootError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+
+        // 5. Real integration with the installed backend binary.
+        expect(
+          existsSync(join(repoRoot, "openspec")),
+          "this workspace must be an OpenSpec root for the real-backend integration",
+        ).toBe(true);
+        const realEngine = new OpenSpecEngine();
+        const realContext = await realEngine.getContext({ rootPath: repoRoot });
+        expect(realContext.rootPath).toBe(realpathSync(repoRoot));
+        expect(realContext.planningHome).toEqual({
+          kind: "repo",
+          root: realpathSync(repoRoot),
+          changesDir: join(realpathSync(repoRoot), "openspec", "changes"),
+        });
+        expect(typeof realContext.projectContext).toBe("string");
+        expect(realContext.rules).toBeTypeOf("object");
+        expect(realContext.backend).toEqual({
+          name: "openspec",
+          version: "1.13.0",
+        });
+        const realStores = await realEngine.listStores({ rootPath: repoRoot });
+        expect(Array.isArray(realStores)).toBe(true);
+        for (const store of realStores) {
+          expect(typeof store.id).toBe("string");
+          expect(typeof store.root).toBe("string");
+        }
+      } finally {
+        rmSync(scopeRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });

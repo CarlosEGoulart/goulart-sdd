@@ -1,5 +1,9 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve as resolvePath } from "node:path";
 import {
   DEFAULT_WORKFLOW_ENGINE,
+  assertWorkflowScope,
+  WorkflowScopeError,
   type ArchiveResult,
   type ArtifactInstructions,
   type BackendPreparation,
@@ -16,20 +20,57 @@ import {
   type WorkflowScopeInput,
 } from "@goulart-sdd/core";
 import {
+  buildContextCommandArgs,
+  buildStoreListCommandArgs,
+} from "./backend/commands.js";
+import {
   resolveBackendDependency,
+  BACKEND_BINARY_NAME,
   type ResolveBackendDependencyOptions,
   type ResolvedBackendDependency,
 } from "./backend/dependency.js";
+import {
+  BackendOperationError,
+  type BackendOperationErrorDetails,
+} from "./backend/errors.js";
+import {
+  buildRepoPlanningHome,
+  extractBackendDiagnostics,
+  normalizeBackendProjectConfig,
+  normalizeContextRootPayload,
+  normalizeStoreSummaries,
+  type BackendStatusDiagnostic,
+} from "./backend/normalizers.js";
+
+import {
+  runBackendJson,
+  type BackendJsonRunResult,
+  type BackendRunPorts,
+} from "./backend/runner.js";
+
+/** Renders the leading backend diagnostic as an actionable message tail. */
+function diagnosticSummary(
+  diagnostic: BackendStatusDiagnostic | undefined,
+  fallback: string,
+): string {
+  const message = diagnostic?.message ?? fallback;
+  const fix = diagnostic?.fix === undefined ? "" : ` Fix: ${diagnostic.fix}`;
+  return `${message}.${fix}`;
+}
 
 /**
  * The OpenSpec workflow engine behind the core `WorkflowEngine` contract.
  *
- * This module establishes the engine seam and the pinned backend dependency
- * resolution (Task 5.1). Deterministic backend process execution lives in
- * `./backend/runner.js` (Task 5.2); the delegated operations are implemented
- * by the later engine tasks, and until then each operation reports a
- * structured unavailable error instead of silently succeeding or falling back
- * to any other backend.
+ * This module establishes the engine seam, the pinned backend dependency
+ * resolution (Task 5.1), deterministic backend process execution
+ * (`./backend/runner.js`, Task 5.2), and the scope/context/store delegation
+ * (Task 5.3): scope resolution runs the real `context --json` discovery
+ * command, and context/store operations normalize the real backend output
+ * into the core contract-version-1 payloads without inventing unavailable
+ * fields. Change creation/list/status/instructions/validation/archive
+ * delegation is implemented by the later engine tasks (5.4–5.7); until then
+ * those operations report a structured unavailable error instead of silently
+ * succeeding or falling back to any other backend.
  */
 
 /** Stable error code for engine operations not yet implemented. */
@@ -82,6 +123,12 @@ export class UnsupportedWorkflowEngineError extends Error {
 export interface OpenSpecEngineOptions {
   /** Backend dependency resolution options forwarded to the resolver. */
   readonly backend?: ResolveBackendDependencyOptions;
+  /**
+   * Injected process ports forwarded to the deterministic Task 5.2 runner;
+   * unspecified ports fall back to real spawning. Used by tests to assert
+   * the exact launch contract hermetically.
+   */
+  readonly ports?: Partial<BackendRunPorts>;
 }
 
 /**
@@ -89,15 +136,20 @@ export interface OpenSpecEngineOptions {
  *
  * The engine owns the OpenSpec-specific dependency resolution; core, CLI, and
  * adapter code only ever see the backend-neutral contract. The resolved
- * backend dependency is memoized per instance so later execution tasks reuse
- * one verified resolution.
+ * backend dependency is memoized per instance so every delegated operation
+ * reuses one verified resolution. All delegated JSON commands share one
+ * execution path ({@link OpenSpecEngine.runDelegatedJson} through the single
+ * Task 5.2 runner), one command-builder module (`./backend/commands.js`),
+ * and isolated normalizers (`./backend/normalizers.js`).
  */
 export class OpenSpecEngine implements WorkflowEngine {
   private readonly backendOptions: ResolveBackendDependencyOptions;
+  private readonly runPorts: Partial<BackendRunPorts>;
   private resolvedBackend: ResolvedBackendDependency | undefined;
 
   constructor(options: OpenSpecEngineOptions = {}) {
     this.backendOptions = options.backend ?? {};
+    this.runPorts = options.ports ?? {};
   }
 
   /** Resolve and memoize the pinned backend dependency for this engine. */
@@ -112,20 +164,242 @@ export class OpenSpecEngine implements WorkflowEngine {
     throw new EngineOperationUnavailableError(operation);
   }
 
-  async resolveScope(_input: WorkflowScopeInput): Promise<WorkflowScope> {
-    return this.unavailable("resolveScope");
+  /**
+   * The single JSON execution path for delegated backend commands: the
+   * centrally built argument array from `./backend/commands.js` runs through
+   * the deterministic Task 5.2 runner with the resolved scope root as cwd.
+   */
+  private runDelegatedJson(
+    args: readonly string[],
+    cwd: string,
+  ): Promise<BackendJsonRunResult<unknown>> {
+    return runBackendJson<unknown>({
+      args,
+      cwd,
+      backend: this.resolveBackend(),
+      ports: this.runPorts,
+    });
+  }
+
+  /**
+   * Read the backend-owned project config content for a resolved root.
+   *
+   * Fact (OpenSpec 1.13.0 project config): the config is `openspec/config.yaml`
+   * with an `openspec/config.yml` fallback probe, exactly as the backend's own
+   * `resolveConfigFilePath` does. Absent or unreadable content is reported as
+   * `undefined`; the backend treats missing/unparseable project config as
+   * absent rather than fatal.
+   */
+  private readBackendProjectConfig(rootPath: string): string | undefined {
+    const yamlPath = join(rootPath, "openspec", "config.yaml");
+    const configPath = existsSync(yamlPath)
+      ? yamlPath
+      : join(rootPath, "openspec", "config.yml");
+    if (!existsSync(configPath)) {
+      return undefined;
+    }
+    try {
+      return readFileSync(configPath, "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Classify a delegated JSON run failure into a structured error.
+   *
+   * Unparseable output is an operation failure. Structured backend
+   * diagnostics during root/store discovery (`context --json`) mean the
+   * authoritative scope is unavailable, so they preserve the core NO_SCOPE
+   * error; the same diagnostics during store discovery are operation
+   * failures. Everything else stays a structured operation failure carrying
+   * the invocation context, exit code, diagnostics, and stderr.
+   */
+  private buildDelegatedFailure(
+    operation: WorkflowEngineMethod,
+    run: BackendJsonRunResult<unknown>,
+    diagnosticsIndicateScopeFailure: boolean,
+    requested?: Record<string, unknown>,
+  ): Error {
+    const stderr = run.stderr.trim() === "" ? undefined : run.stderr;
+    const baseDetails: Omit<
+      BackendOperationErrorDetails,
+      "reason" | "diagnostics" | "jsonParseError" | "stderr"
+    > = {
+      operation,
+      args: run.args,
+      cwd: run.cwd,
+      exitCode: run.exitCode,
+    };
+
+    if (run.json === null) {
+      return new BackendOperationError(
+        `The OpenSpec backend command for "${operation}" did not return parseable JSON output (exit code ${run.exitCode ?? "null"}). The backend output could not be normalized into the core contract; verify the installed backend package is intact.`,
+        {
+          ...baseDetails,
+          reason: "invalid-json",
+          ...(run.jsonParseError !== null
+            ? { jsonParseError: run.jsonParseError }
+            : {}),
+          ...(stderr !== undefined ? { stderr } : {}),
+        },
+      );
+    }
+
+    const diagnostics = extractBackendDiagnostics(run.json);
+    const [firstDiagnostic] = diagnostics;
+
+    if (diagnostics.length > 0 && diagnosticsIndicateScopeFailure) {
+      const summary = diagnosticSummary(
+        firstDiagnostic,
+        "the backend reported no authoritative scope",
+      );
+      return new WorkflowScopeError(
+        `The OpenSpec backend could not resolve an authoritative scope for "${operation}": ${summary}`,
+        { operation, ...(requested ?? {}), diagnostics },
+      );
+    }
+
+    if (diagnostics.length > 0) {
+      const summary = diagnosticSummary(
+        firstDiagnostic,
+        "the backend reported a structured failure",
+      );
+      return new BackendOperationError(
+        `The OpenSpec backend command for "${operation}" failed: ${summary}`,
+        {
+          ...baseDetails,
+          reason: "backend-failure",
+          diagnostics,
+          ...(stderr !== undefined ? { stderr } : {}),
+        },
+      );
+    }
+
+    return new BackendOperationError(
+      `The OpenSpec backend command for "${operation}" produced no usable result (exit code ${run.exitCode ?? "null"}). The backend output could not be normalized into the core contract.`,
+      {
+        ...baseDetails,
+        reason: run.exitCode !== 0 ? "backend-failure" : "unexpected-payload",
+        ...(stderr !== undefined ? { stderr } : {}),
+      },
+    );
+  }
+
+  /**
+   * Resolve the authoritative planning root and optional registered store by
+   * delegating to the real OpenSpec context/store discovery command
+   * (TP-076). The requested directory (or the process cwd when absent) is
+   * the working directory of the delegated `context --json` run; the
+   * backend's returned `root.path` and echoed `store_id` are authoritative.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the requested root is not an
+   *   existing directory or the backend cannot resolve an authoritative
+   *   root/store (e.g. `no_openspec_root`, `unknown_store`); the backend's
+   *   structured diagnostics are preserved. No backend mutation occurs on
+   *   failure.
+   */
+  async resolveScope(input: WorkflowScopeInput): Promise<WorkflowScope> {
+    const requestedRoot =
+      input.root !== undefined ? resolvePath(input.root) : process.cwd();
+    const rootStats = statSync(requestedRoot, { throwIfNoEntry: false });
+    if (rootStats === undefined || !rootStats.isDirectory()) {
+      throw new WorkflowScopeError(
+        `The requested planning root "${requestedRoot}" is not an existing directory, so no authoritative OpenSpec root can be resolved from it. Pass an existing planning-home directory, or run the backend initialization for it.`,
+        {
+          requested: { ...input },
+          reason: "requested-root-missing",
+          path: requestedRoot,
+        },
+      );
+    }
+
+    const run = await this.runDelegatedJson(
+      buildContextCommandArgs(input.storeId),
+      requestedRoot,
+    );
+    const normalized = normalizeContextRootPayload(run.json);
+    if (normalized.kind === "resolved") {
+      return normalized.storeId === undefined
+        ? { rootPath: normalized.rootPath }
+        : { rootPath: normalized.rootPath, storeId: normalized.storeId };
+    }
+    throw this.buildDelegatedFailure("resolveScope", run, true, {
+      requested: { ...input },
+    });
   }
 
   async prepareBackend(_scope: WorkflowScope): Promise<BackendPreparation> {
     return this.unavailable("prepareBackend");
   }
 
-  async getContext(_scope: WorkflowScope): Promise<WorkflowContext> {
-    return this.unavailable("getContext");
+  /**
+   * Return the resolved planning root, project metadata, and store selection
+   * by delegating to the real OpenSpec `context --json` command in the
+   * resolved scope root (TP-077), preserving the resolved store id when
+   * present.
+   *
+   * The contract-version-1 `WorkflowContext` is normalized from real backend
+   * facts only: the backend-returned root, the repo-shaped planning home the
+   * backend itself derives (`<root>/openspec/changes`), the user-authored
+   * `context`/`rules` from the backend-owned project config, and the resolved
+   * backend identity. No unavailable field is invented.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid or the
+   *   backend can no longer resolve the scope root/store.
+   */
+  async getContext(scope: WorkflowScope): Promise<WorkflowContext> {
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildContextCommandArgs(scope.storeId),
+      scope.rootPath,
+    );
+    const normalized = normalizeContextRootPayload(run.json);
+    if (normalized.kind !== "resolved") {
+      throw this.buildDelegatedFailure("getContext", run, true, { scope });
+    }
+
+    const backend = this.resolveBackend();
+    const projectConfig = normalizeBackendProjectConfig(
+      this.readBackendProjectConfig(scope.rootPath),
+    );
+    const storeId = normalized.storeId ?? scope.storeId;
+
+    return {
+      rootPath: normalized.rootPath,
+      ...(storeId !== undefined ? { storeId } : {}),
+      planningHome: buildRepoPlanningHome(normalized.rootPath),
+      projectContext: projectConfig.projectContext,
+      rules: projectConfig.rules,
+      backend: { name: BACKEND_BINARY_NAME, version: backend.version },
+    };
   }
 
-  async listStores(_scope: WorkflowScope): Promise<StoreSummary[]> {
-    return this.unavailable("listStores");
+  /**
+   * Return the registered backend stores by delegating to the real OpenSpec
+   * `store list --json` command in the resolved scope root (TP-077). The
+   * command has no `--store` selector in OpenSpec 1.13.0. Store summaries
+   * mirror the backend's real `id`, `root`, and optional `metadata_path`
+   * fields without inventing any.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the backend command fails or its
+   *   payload cannot be normalized; structured backend diagnostics are
+   *   preserved.
+   */
+  async listStores(scope: WorkflowScope): Promise<StoreSummary[]> {
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildStoreListCommandArgs(),
+      scope.rootPath,
+    );
+    const summaries = normalizeStoreSummaries(run.json);
+    if (summaries !== null) {
+      return summaries;
+    }
+    throw this.buildDelegatedFailure("listStores", run, false, { scope });
   }
 
   async createChange(
