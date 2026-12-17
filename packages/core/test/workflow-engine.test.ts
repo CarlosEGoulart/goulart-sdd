@@ -294,6 +294,7 @@ describe("WorkflowService delegation", () => {
       .sort();
     expect(serviceMethods).toEqual([
       "archive",
+      "assertAllowed",
       "context",
       "create",
       "instructions",
