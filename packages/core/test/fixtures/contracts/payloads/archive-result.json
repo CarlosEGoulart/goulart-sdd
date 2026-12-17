@@ -1,0 +1,15 @@
+{
+  "changeName": "v0-2-cli-installer",
+  "archivedPath": "/workspaces/goulart-sdd/openspec/changes/archive/2026-12-17-v0-2-cli-installer",
+  "specSync": {
+    "updated": true,
+    "totals": {
+      "added": 2,
+      "modified": 1,
+      "removed": 0,
+      "renamed": 0
+    }
+  },
+  "completed": true,
+  "warnings": []
+}

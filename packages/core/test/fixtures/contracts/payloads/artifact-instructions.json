@@ -1,0 +1,28 @@
+{
+  "artifactId": "tasks",
+  "instruction": "Create the task list that breaks down the implementation work.",
+  "template": "# Implementation Tasks\n\n## 1. Setup\n\n- [ ] 1.1 Focused task; reference relevant scenario/test-plan entry when applicable\n",
+  "context": "Goulart SDD is an opinionated Spec-Driven Development methodology built on top of the official OpenSpec engine.",
+  "rules": {
+    "project": {
+      "tasks": [
+        "Keep each implementation task small and focused enough to complete in one coding-agent session."
+      ]
+    },
+    "artifact": ["Each task MUST be a checkbox: - [ ] X.Y Task description"]
+  },
+  "dependencies": {
+    "test-plan": {
+      "done": true,
+      "path": "test-plan.md",
+      "description": "Test plan defining validation approach for the change"
+    },
+    "design": {
+      "done": true,
+      "path": "design.md",
+      "description": "Technical design document with implementation details"
+    }
+  },
+  "skipped": false,
+  "warnings": []
+}
