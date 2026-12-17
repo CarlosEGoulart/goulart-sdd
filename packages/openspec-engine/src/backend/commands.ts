@@ -1,5 +1,5 @@
 /**
- * Backend CLI command builders for delegated operations (Task 5.3).
+ * Backend CLI command builders for delegated operations (Tasks 5.3–5.4).
  *
  * Every builder returns a pure argument array consumed by the single
  * deterministic JSON runner ({@link runBackendJson} in `./runner.js`); the
@@ -10,13 +10,23 @@
  */
 
 /**
+ * Append the resolved `--store <id>` selector to a base argument array when a
+ * store is selected. Shared by every store-capable command builder so the
+ * flag order and presence rule stay identical across operations.
+ */
+function appendStoreFlag(
+  base: readonly string[],
+  storeId: string | undefined,
+): readonly string[] {
+  return storeId === undefined ? base : [...base, "--store", storeId];
+}
+
+/**
  * Argument array for `openspec context --json`, the authoritative root and
  * working-set discovery command, optionally scoped to a registered store.
  */
 export function buildContextCommandArgs(storeId?: string): readonly string[] {
-  return storeId === undefined
-    ? ["context", "--json"]
-    : ["context", "--json", "--store", storeId];
+  return appendStoreFlag(["context", "--json"], storeId);
 }
 
 /**
@@ -25,4 +35,57 @@ export function buildContextCommandArgs(storeId?: string): readonly string[] {
  */
 export function buildStoreListCommandArgs(): readonly string[] {
   return ["store", "list", "--json"];
+}
+
+/**
+ * Argument array for `openspec new change <name> --schema <schema> --json`,
+ * the change scaffolding command (Task 5.4), optionally scoped to a store.
+ */
+export function buildNewChangeCommandArgs(
+  name: string,
+  schemaName: string,
+  storeId?: string,
+): readonly string[] {
+  return appendStoreFlag(
+    ["new", "change", name, "--schema", schemaName, "--json"],
+    storeId,
+  );
+}
+
+/**
+ * Argument array for `openspec list --changes --json`, the active-change
+ * listing command (Task 5.4), optionally scoped to a store.
+ */
+export function buildListChangesCommandArgs(storeId?: string): readonly string[] {
+  return appendStoreFlag(["list", "--changes", "--json"], storeId);
+}
+
+/**
+ * Argument array for `openspec status --change <name> --json`, the change
+ * artifact-graph status command (Task 5.4), optionally scoped to a store.
+ */
+export function buildStatusCommandArgs(
+  changeName: string,
+  storeId?: string,
+): readonly string[] {
+  return appendStoreFlag(
+    ["status", "--change", changeName, "--json"],
+    storeId,
+  );
+}
+
+/**
+ * Argument array for `openspec instructions <artifact> --change <name> --json`,
+ * the enriched artifact instruction command (Task 5.4), optionally scoped to
+ * a store.
+ */
+export function buildInstructionsCommandArgs(
+  artifactId: string,
+  changeName: string,
+  storeId?: string,
+): readonly string[] {
+  return appendStoreFlag(
+    ["instructions", artifactId, "--change", changeName, "--json"],
+    storeId,
+  );
 }

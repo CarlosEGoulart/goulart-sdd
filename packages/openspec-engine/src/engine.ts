@@ -21,6 +21,10 @@ import {
 } from "@goulart-sdd/core";
 import {
   buildContextCommandArgs,
+  buildInstructionsCommandArgs,
+  buildListChangesCommandArgs,
+  buildNewChangeCommandArgs,
+  buildStatusCommandArgs,
   buildStoreListCommandArgs,
 } from "./backend/commands.js";
 import {
@@ -36,7 +40,11 @@ import {
 import {
   buildRepoPlanningHome,
   extractBackendDiagnostics,
+  normalizeArtifactInstructions,
   normalizeBackendProjectConfig,
+  normalizeChangeHandle,
+  normalizeChangeStatus,
+  normalizeChangeSummaries,
   normalizeContextRootPayload,
   normalizeStoreSummaries,
   type BackendStatusDiagnostic,
@@ -63,14 +71,15 @@ function diagnosticSummary(
  *
  * This module establishes the engine seam, the pinned backend dependency
  * resolution (Task 5.1), deterministic backend process execution
- * (`./backend/runner.js`, Task 5.2), and the scope/context/store delegation
- * (Task 5.3): scope resolution runs the real `context --json` discovery
- * command, and context/store operations normalize the real backend output
+ * (`./backend/runner.js`, Task 5.2), the scope/context/store delegation
+ * (Task 5.3), and the change creation/list/status/instructions delegation
+ * (Task 5.4): each delegated operation runs the corresponding real OpenSpec
+ * JSON command in the resolved scope and normalizes the real backend output
  * into the core contract-version-1 payloads without inventing unavailable
- * fields. Change creation/list/status/instructions/validation/archive
- * delegation is implemented by the later engine tasks (5.4–5.7); until then
- * those operations report a structured unavailable error instead of silently
- * succeeding or falling back to any other backend.
+ * fields. Validation and archive delegation is implemented by the later
+ * engine tasks (5.5–5.7); until then those operations report a structured
+ * unavailable error instead of silently succeeding or falling back to any
+ * other backend.
  */
 
 /** Stable error code for engine operations not yet implemented. */
@@ -402,31 +411,133 @@ export class OpenSpecEngine implements WorkflowEngine {
     throw this.buildDelegatedFailure("listStores", run, false, { scope });
   }
 
+  /**
+   * Scaffold a change from a schema in the resolved scope by delegating to
+   * the real OpenSpec `new change <name> --schema <schema> --json` command
+   * (TP-078), preserving the resolved store id when present. The backend
+   * payload is normalized into the contract-version-1 `ChangeHandle`; the
+   * backend's extra `metadataPath` fact is not part of the frozen contract.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the backend reports a structured
+   *   failure (for example a duplicate change) or the payload cannot be
+   *   normalized; structured backend diagnostics are preserved. A failed
+   *   create performs no mutation beyond the failed backend operation.
+   */
   async createChange(
-    _scope: WorkflowScope,
-    _name: string,
-    _schemaName: string,
+    scope: WorkflowScope,
+    name: string,
+    schemaName: string,
   ): Promise<ChangeHandle> {
-    return this.unavailable("createChange");
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildNewChangeCommandArgs(name, schemaName, scope.storeId),
+      scope.rootPath,
+    );
+    const handle = normalizeChangeHandle(run.json);
+    if (handle !== null) {
+      return handle;
+    }
+    throw this.buildDelegatedFailure("createChange", run, false, { scope });
   }
 
-  async listChanges(_scope: WorkflowScope): Promise<ChangeSummary[]> {
-    return this.unavailable("listChanges");
+  /**
+   * Return changes with structural task status in the resolved scope by
+   * delegating to the real OpenSpec `list --changes --json` command (TP-078),
+   * preserving the resolved store id when present. The backend already emits
+   * the contract's structural status vocabulary and task counters; the
+   * normalizer mirrors those facts without inventing any.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the backend command fails or its
+   *   payload cannot be normalized; structured backend diagnostics are
+   *   preserved.
+   */
+  async listChanges(scope: WorkflowScope): Promise<ChangeSummary[]> {
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildListChangesCommandArgs(scope.storeId),
+      scope.rootPath,
+    );
+    const summaries = normalizeChangeSummaries(run.json);
+    if (summaries !== null) {
+      return summaries;
+    }
+    throw this.buildDelegatedFailure("listChanges", run, false, { scope });
   }
 
+  /**
+   * Return the artifact dependency graph and completion state for a change by
+   * delegating to the real OpenSpec `status --change <name> --json` command
+   * (TP-078), preserving the resolved store id when present. The backend's
+   * planning-home summary, artifact paths, artifact statuses, action context,
+   * and planning-complete flag are normalized into the contract-version-1
+   * `ChangeStatus`; backend-only fields (`isComplete`, `applyRequires`,
+   * `nextSteps`, `root`) are not part of the frozen contract.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the backend command fails or its
+   *   payload cannot be normalized; structured backend diagnostics are
+   *   preserved.
+   */
   async getStatus(
-    _scope: WorkflowScope,
-    _changeName: string,
+    scope: WorkflowScope,
+    changeName: string,
   ): Promise<ChangeStatus> {
-    return this.unavailable("getStatus");
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildStatusCommandArgs(changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const status = normalizeChangeStatus(run.json);
+    if (status !== null) {
+      return status;
+    }
+    throw this.buildDelegatedFailure("getStatus", run, false, { scope });
   }
 
+  /**
+   * Return enriched instructions for one artifact in a change by delegating to
+   * the real OpenSpec `instructions <artifact> --change <name> --json` command
+   * (TP-079), preserving the resolved store id when present. The enriched
+   * instruction, template, context, rules, and dependency information are
+   * normalized into the contract-version-1 `ArtifactInstructions`.
+   *
+   * The instructions payload carries only the artifact-specific rules, while
+   * the contract's `rules.project` is the full project rules map; that map is
+   * read from the backend-owned project config, the same facts `getContext`
+   * reports. No unavailable field is invented.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the backend command fails or its
+   *   payload cannot be normalized; structured backend diagnostics are
+   *   preserved.
+   */
   async getInstructions(
-    _scope: WorkflowScope,
-    _changeName: string,
-    _artifactId: string,
+    scope: WorkflowScope,
+    changeName: string,
+    artifactId: string,
   ): Promise<ArtifactInstructions> {
-    return this.unavailable("getInstructions");
+    assertWorkflowScope(scope);
+
+    const run = await this.runDelegatedJson(
+      buildInstructionsCommandArgs(artifactId, changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const projectConfig = normalizeBackendProjectConfig(
+      this.readBackendProjectConfig(scope.rootPath),
+    );
+    const instructions = normalizeArtifactInstructions(
+      run.json,
+      projectConfig.rules,
+    );
+    if (instructions !== null) {
+      return instructions;
+    }
+    throw this.buildDelegatedFailure("getInstructions", run, false, { scope });
   }
 
   async validateArtifact(

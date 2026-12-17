@@ -1,10 +1,22 @@
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import type { PlanningHome, StoreSummary } from "@goulart-sdd/core";
+import type {
+  ActionContext,
+  ArtifactDependency,
+  ArtifactInstructions,
+  ArtifactPathEntry,
+  ArtifactStatus,
+  ChangeHandle,
+  ChangeStatus,
+  ChangeSummary,
+  ChangeTaskStatus,
+  PlanningHome,
+  StoreSummary,
+} from "@goulart-sdd/core";
 
 /**
  * Pure normalizers translating real OpenSpec 1.13.0 output into the core
- * contract-version-1 payload shapes (Task 5.3).
+ * contract-version-1 payload shapes (Tasks 5.3–5.4).
  *
  * These functions are total, side-effect free, and mirror only fields the
  * backend actually exposes: the engine normalizes backend-specific output
@@ -35,6 +47,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** A non-negative integer, or `undefined` when the value is not one. */
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/**
+ * A `string[]`, or `null` when the value is not an array of non-empty
+ * strings. Empty arrays are valid (for example, no existing artifact
+ * outputs).
+ */
+function stringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const result: string[] = [];
+  for (const entry of value) {
+    const item = optionalString(entry);
+    if (item === undefined) {
+      return null;
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+/** The backend's structural change-task status, or `undefined`. */
+function changeTaskStatus(value: unknown): ChangeTaskStatus | undefined {
+  return value === "no-tasks" || value === "in-progress" || value === "complete"
+    ? value
+    : undefined;
 }
 
 function toDiagnostic(entry: Record<string, unknown>): BackendStatusDiagnostic {
@@ -141,6 +187,343 @@ export function normalizeStoreSummaries(payload: unknown): StoreSummary[] | null
     );
   }
   return summaries;
+}
+
+/**
+ * Normalize a parsed `new change <name> --json` payload into the core
+ * `ChangeHandle` (Task 5.4). The real payload exposes `change.id`,
+ * `change.path`, `change.metadataPath`, and `change.schema`; the frozen
+ * contract handle keeps `name`, `changeRoot`, and `schemaName` (the
+ * metadata path is not part of contract version 1). Returns `null` when the
+ * payload is not a created-change shape (for example the `{ change: null }`
+ * failure shape), so the caller can classify the failure.
+ */
+export function normalizeChangeHandle(payload: unknown): ChangeHandle | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const change = payload["change"];
+  if (!isRecord(change)) {
+    return null;
+  }
+  const name = optionalString(change["id"]);
+  const changeRoot = optionalString(change["path"]);
+  const schemaName = optionalString(change["schema"]);
+  if (name === undefined || changeRoot === undefined || schemaName === undefined) {
+    return null;
+  }
+  return { name, changeRoot, schemaName };
+}
+
+/**
+ * Normalize a parsed `list --changes --json` payload into core
+ * `ChangeSummary` items (Task 5.4). The backend already emits the contract's
+ * structural status vocabulary (`no-tasks`, `in-progress`, `complete`), the
+ * task counters, and an ISO `lastModified` timestamp; the normalizer mirrors
+ * those facts without inventing any. Returns `null` when the payload is not
+ * a change list, so the caller can classify the failure.
+ */
+export function normalizeChangeSummaries(payload: unknown): ChangeSummary[] | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const changes = payload["changes"];
+  if (!Array.isArray(changes)) {
+    return null;
+  }
+  const summaries: ChangeSummary[] = [];
+  for (const entry of changes) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const name = optionalString(entry["name"]);
+    const status = changeTaskStatus(entry["status"]);
+    const completedTasks = nonNegativeInteger(entry["completedTasks"]);
+    const totalTasks = nonNegativeInteger(entry["totalTasks"]);
+    if (
+      name === undefined ||
+      status === undefined ||
+      completedTasks === undefined ||
+      totalTasks === undefined
+    ) {
+      return null;
+    }
+    const lastModified = optionalString(entry["lastModified"]);
+    summaries.push(
+      lastModified === undefined
+        ? { name, status, completedTasks, totalTasks }
+        : { name, status, completedTasks, totalTasks, lastModified },
+    );
+  }
+  return summaries;
+}
+
+/**
+ * Normalize the backend planning-home summary to the frozen three-field
+ * contract shape. Fact (OpenSpec 1.13.0 `summarizePlanningHome`): the summary
+ * also carries `defaultSchema`, which is not part of contract version 1 and
+ * is therefore not mapped.
+ */
+function normalizePlanningHomeSummary(value: unknown): PlanningHome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const kind = optionalString(value["kind"]);
+  const root = optionalString(value["root"]);
+  const changesDir = optionalString(value["changesDir"]);
+  if (kind === undefined || root === undefined || changesDir === undefined) {
+    return null;
+  }
+  return { kind, root, changesDir };
+}
+
+/** Normalize the backend `artifactPaths` map to the contract entry shape. */
+function normalizeArtifactPaths(
+  value: unknown,
+): Record<string, ArtifactPathEntry> | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const result: Record<string, ArtifactPathEntry> = {};
+  for (const [artifactId, entry] of Object.entries(value)) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const outputPath = optionalString(entry["outputPath"]);
+    const resolvedOutputPath = optionalString(entry["resolvedOutputPath"]);
+    const existingOutputPaths = stringArray(entry["existingOutputPaths"]);
+    if (
+      outputPath === undefined ||
+      resolvedOutputPath === undefined ||
+      existingOutputPaths === null
+    ) {
+      return null;
+    }
+    result[artifactId] = { outputPath, resolvedOutputPath, existingOutputPaths };
+  }
+  return result;
+}
+
+/**
+ * Fact (OpenSpec 1.13.0 `formatChangeStatus`/`loadChangeContext`): artifact
+ * statuses are `done`, `ready`, `blocked`, or `skipped` for a change that
+ * declares `skip_specs`. The backend adds skipped artifacts to its own
+ * completed set, so `done` is the contract-faithful normalization for
+ * `skipped`; the do-not-create signal is preserved separately by the
+ * instructions contract (`skipped` flag plus warning). Any other status is
+ * not representable in contract version 1 and fails normalization.
+ */
+const ARTIFACT_STATUS_NORMALIZATION: Readonly<Record<string, ArtifactStatus>> = {
+  done: "done",
+  ready: "ready",
+  blocked: "blocked",
+  skipped: "done",
+};
+
+/** Normalize the backend `artifacts` graph array to the status record. */
+function normalizeArtifactStatuses(
+  value: unknown,
+): Record<string, ArtifactStatus> | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const result: Record<string, ArtifactStatus> = {};
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const id = optionalString(entry["id"]);
+    const raw = entry["status"];
+    if (id === undefined || typeof raw !== "string") {
+      return null;
+    }
+    const status = ARTIFACT_STATUS_NORMALIZATION[raw];
+    if (status === undefined) {
+      return null;
+    }
+    result[id] = status;
+  }
+  return result;
+}
+
+/** Normalize the backend `actionContext` payload to the contract shape. */
+function normalizeActionContextPayload(value: unknown): ActionContext | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const mode = optionalString(value["mode"]);
+  const sourceOfTruth = optionalString(value["sourceOfTruth"]);
+  const planningArtifacts = stringArray(value["planningArtifacts"]);
+  const linkedContext = value["linkedContext"];
+  const allowedEditRoots = stringArray(value["allowedEditRoots"]);
+  const requiresAffectedAreaSelection = value["requiresAffectedAreaSelection"];
+  const constraints = stringArray(value["constraints"]);
+  if (
+    mode === undefined ||
+    sourceOfTruth === undefined ||
+    planningArtifacts === null ||
+    !Array.isArray(linkedContext) ||
+    allowedEditRoots === null ||
+    typeof requiresAffectedAreaSelection !== "boolean" ||
+    constraints === null
+  ) {
+    return null;
+  }
+  return {
+    mode,
+    sourceOfTruth,
+    planningArtifacts,
+    linkedContext: [...linkedContext],
+    allowedEditRoots,
+    requiresAffectedAreaSelection,
+    constraints,
+  };
+}
+
+/**
+ * Normalize a parsed `status --change <name> --json` payload into the core
+ * `ChangeStatus` (Task 5.4). The real payload additionally carries
+ * `isComplete`, `applyRequires`, `nextSteps`, and the resolved `root`; none
+ * of those are part of contract version 1 and they are not mapped. Returns
+ * `null` when the payload is not a single-change status shape (for example
+ * the `{ status: [...] }` failure shape), so the caller can classify the
+ * failure.
+ */
+export function normalizeChangeStatus(payload: unknown): ChangeStatus | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const name = optionalString(payload["changeName"]);
+  const schemaName = optionalString(payload["schemaName"]);
+  const changeRoot = optionalString(payload["changeRoot"]);
+  const planningHome = normalizePlanningHomeSummary(payload["planningHome"]);
+  const artifactPaths = normalizeArtifactPaths(payload["artifactPaths"]);
+  const artifactStatuses = normalizeArtifactStatuses(payload["artifacts"]);
+  const actionContext = normalizeActionContextPayload(payload["actionContext"]);
+  const isPlanningComplete =
+    typeof payload["isPlanningComplete"] === "boolean"
+      ? payload["isPlanningComplete"]
+      : undefined;
+  if (
+    name === undefined ||
+    schemaName === undefined ||
+    changeRoot === undefined ||
+    planningHome === null ||
+    artifactPaths === null ||
+    artifactStatuses === null ||
+    actionContext === null ||
+    isPlanningComplete === undefined
+  ) {
+    return null;
+  }
+  return {
+    name,
+    schemaName,
+    planningHome,
+    changeRoot,
+    artifactPaths,
+    artifactStatuses,
+    actionContext,
+    isPlanningComplete,
+  };
+}
+
+/**
+ * Normalize the backend `dependencies` array into the contract keyed record.
+ * Fact (OpenSpec 1.13.0 `getDependencyInfo`): entries carry `id`, `done`,
+ * `path`, `description`, and an optional `skipped` marker; the frozen
+ * contract dependency keeps `done`, `path`, and `description`. An empty
+ * `description` is a real backend value (unknown dependency description) and
+ * is preserved.
+ */
+function normalizeArtifactDependencies(
+  value: unknown,
+): Record<string, ArtifactDependency> | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const result: Record<string, ArtifactDependency> = {};
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const id = optionalString(entry["id"]);
+    const done = entry["done"];
+    const path = optionalString(entry["path"]);
+    const description = entry["description"];
+    if (
+      id === undefined ||
+      typeof done !== "boolean" ||
+      path === undefined ||
+      typeof description !== "string"
+    ) {
+      return null;
+    }
+    result[id] = { done, path, description };
+  }
+  return result;
+}
+
+/**
+ * Normalize a parsed `instructions <artifact> --change <name> --json` payload
+ * into the core `ArtifactInstructions` (Task 5.4).
+ *
+ * `projectRules` is the engine-normalized project rules map read from the
+ * backend-owned project config (the same facts `getContext` reports): the
+ * instructions payload carries only the artifact-specific rules, while the
+ * contract's `rules.project` is the full project map. An absent `context`
+ * normalizes to the contract's empty string and an absent artifact `rules`
+ * to an empty array, exactly as the backend omits them when the project
+ * config declares none. The optional `skipped` flag and the single backend
+ * `warning` string are preserved; the payload's extra fields (`changeName`,
+ * `schemaName`, `changeDir`, `planningHome`, output paths, `description`,
+ * `unlocks`, `references`) are not part of contract version 1 and are not
+ * mapped.
+ */
+export function normalizeArtifactInstructions(
+  payload: unknown,
+  projectRules: Record<string, unknown>,
+): ArtifactInstructions | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const artifactId = optionalString(payload["artifactId"]);
+  const instruction = optionalString(payload["instruction"]);
+  const template = payload["template"];
+  const context = payload["context"];
+  const artifactRules = payload["rules"];
+  const dependencies = normalizeArtifactDependencies(payload["dependencies"]);
+  const skipped = payload["skipped"] === true;
+  const warning = payload["warning"];
+  if (
+    artifactId === undefined ||
+    instruction === undefined ||
+    typeof template !== "string" ||
+    dependencies === null
+  ) {
+    return null;
+  }
+  let artifactRulesList: string[];
+  if (artifactRules === undefined) {
+    artifactRulesList = [];
+  } else {
+    const parsed = stringArray(artifactRules);
+    if (parsed === null) {
+      return null;
+    }
+    artifactRulesList = parsed;
+  }
+  return {
+    artifactId,
+    instruction,
+    template,
+    context: typeof context === "string" ? context : "",
+    rules: { project: projectRules, artifact: artifactRulesList },
+    dependencies,
+    ...(skipped ? { skipped: true } : {}),
+    warnings:
+      typeof warning === "string" && warning !== "" ? [warning] : [],
+  };
 }
 
 /** Normalized project metadata from the backend-owned project config. */

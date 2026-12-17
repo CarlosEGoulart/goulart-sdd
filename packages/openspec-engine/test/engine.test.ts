@@ -17,9 +17,11 @@ import {
   type GoulartConfig,
 } from "@goulart-sdd/core";
 import {
+  BACKEND_OPERATION_ERROR_CODE,
   BACKEND_PACKAGE_NAME,
   BACKEND_REQUIRED_VERSION,
   BackendDependencyError,
+  BackendOperationError,
   OpenSpecEngine,
   resolveBackendDependency,
   resolveWorkflowEngine,
@@ -32,19 +34,21 @@ import {
 /**
  * Engine package tests for resolving the pinned backend dependency (Task 5.1;
  * TP-067 through TP-070), deterministic backend process execution (Task 5.2;
- * TP-081 and TP-082), and scope/context/store delegation (Task 5.3; TP-076
- * and TP-077).
+ * TP-081 and TP-082), scope/context/store delegation (Task 5.3; TP-076 and
+ * TP-077), and change creation/list/status/instructions delegation
+ * (Task 5.4; TP-078 and TP-079).
  *
- * Change creation/list/status/instructions/validation/archive delegation
- * stays out of scope here; it belongs to the later engine tasks (5.4–5.7).
- * The resolver is exercised both against the real installed workspace
- * dependency and against injected resolution mocks so missing/mismatched
- * installs stay hermetic. The execution tests run the real installed binary
- * without any global executable on PATH and exercise the spawn boundary
- * through an injected port so argument/cwd/shell handling stays hermetic. The
- * delegation tests do the same for the real `context --json` /
- * `store list --json` commands, plus a real-binary integration section
- * against this workspace (an OpenSpec root with the pinned backend installed).
+ * Validation/prepare/archive delegation stays out of scope here; it belongs
+ * to the later engine tasks (5.5–5.7). The resolver is exercised both against
+ * the real installed workspace dependency and against injected resolution
+ * mocks so missing/mismatched installs stay hermetic. The execution tests run
+ * the real installed binary without any global executable on PATH and
+ * exercise the spawn boundary through an injected port so argument/cwd/shell
+ * handling stays hermetic. The delegation tests do the same for the real
+ * `context --json` / `store list --json` / `new change` / `list` / `status` /
+ * `instructions` commands, plus real-binary integration sections against this
+ * workspace (an OpenSpec root with the pinned backend installed) and against
+ * temporary OpenSpec roots for the mutating change operations.
  */
 
 /** Resolution anchor for real module-graph resolution: this test file's path. */
@@ -711,6 +715,736 @@ describe("backend operation delegation (Task 5.3)", () => {
         }
       } finally {
         rmSync(scopeRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
+/**
+ * One temporary OpenSpec root for the real-backend integration sections:
+ * `<parent>/root` with a minimal backend-owned config. `new change` creates
+ * `openspec/changes/` itself, so only the config is pre-created.
+ */
+function createTempOpenSpecRoot(parent: string, prefix: string): string {
+  const root = mkdtempSync(join(parent, prefix));
+  mkdirSync(join(root, "openspec"), { recursive: true });
+  return root;
+}
+
+describe("backend change operation delegation (Task 5.4)", () => {
+  it(
+    "delegatesChangeCreation",
+    async () => {
+      // TP-078: change creation, list, and status delegate to the real
+      // OpenSpec commands in the resolved scope and normalize into the core
+      // contract-version-1 payloads without inventing unavailable fields.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-changes-"));
+      try {
+        // 1. createChange delegates `new change <name> --schema <schema> --json`
+        //    through the deterministic runner with the resolved scope root as
+        //    cwd, and normalizes the real payload to the ChangeHandle shape.
+        const createRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            change: {
+              id: "demo-change",
+              path: "/resolved/scope/root/openspec/changes/demo-change",
+              metadataPath:
+                "/resolved/scope/root/openspec/changes/demo-change/.openspec.yaml",
+              schema: "goulart-sdd",
+            },
+            root: { path: "/resolved/scope/root", source: "nearest" },
+          }),
+        });
+        const handle = await new OpenSpecEngine({ ports: createRun.ports }).createChange(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "goulart-sdd",
+        );
+
+        expect(createRun.calls).toHaveLength(1);
+        const [createCall] = createRun.calls;
+        expect(createCall?.command).toBe(process.execPath);
+        expect(createCall?.options.shell).toBe(false);
+        expect(createCall?.options.cwd).toBe("/resolved/scope/root");
+        expect(createCall?.args.slice(1)).toEqual([
+          "new",
+          "change",
+          "demo-change",
+          "--schema",
+          "goulart-sdd",
+          "--json",
+        ]);
+        expect(handle).toEqual({
+          name: "demo-change",
+          changeRoot: "/resolved/scope/root/openspec/changes/demo-change",
+          schemaName: "goulart-sdd",
+        });
+
+        // 2. Store scope: the resolved --store id is forwarded (all four
+        //    change-operation commands accept it in OpenSpec 1.13.0).
+        const storeRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            change: {
+              id: "demo-change",
+              path: "/stores/st-9/openspec/changes/demo-change",
+              metadataPath: "/stores/st-9/openspec/changes/demo-change/.openspec.yaml",
+              schema: "goulart-sdd",
+            },
+            root: { path: "/stores/st-9", source: "store", store_id: "st-9" },
+          }),
+        });
+        await new OpenSpecEngine({ ports: storeRun.ports }).createChange(
+          { rootPath: "/stores/st-9", storeId: "st-9" },
+          "demo-change",
+          "goulart-sdd",
+        );
+
+        expect(storeRun.calls).toHaveLength(1);
+        expect(storeRun.calls[0]?.args.slice(1)).toEqual([
+          "new",
+          "change",
+          "demo-change",
+          "--schema",
+          "goulart-sdd",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+
+        // 3. listChanges delegates `list --changes --json` in the resolved
+        //    scope and mirrors the real per-change fields, including the
+        //    backend's structural status vocabulary.
+        const listRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            changes: [
+              {
+                name: "demo-change",
+                completedTasks: 3,
+                totalTasks: 10,
+                lastModified: "2026-12-17T14:00:00.000Z",
+                status: "in-progress",
+              },
+              {
+                name: "fresh-change",
+                completedTasks: 0,
+                totalTasks: 0,
+                lastModified: "2026-12-16T09:30:00.000Z",
+                status: "no-tasks",
+              },
+              {
+                name: "done-change",
+                completedTasks: 4,
+                totalTasks: 4,
+                lastModified: "2026-12-15T08:00:00.000Z",
+                status: "complete",
+              },
+            ],
+            root: { path: "/resolved/scope/root", source: "nearest" },
+          }),
+        });
+        const summaries = await new OpenSpecEngine({ ports: listRun.ports }).listChanges({
+          rootPath: "/resolved/scope/root",
+        });
+
+        expect(listRun.calls).toHaveLength(1);
+        expect(listRun.calls[0]?.options.cwd).toBe("/resolved/scope/root");
+        expect(listRun.calls[0]?.args.slice(1)).toEqual([
+          "list",
+          "--changes",
+          "--json",
+        ]);
+        expect(summaries).toEqual([
+          {
+            name: "demo-change",
+            status: "in-progress",
+            completedTasks: 3,
+            totalTasks: 10,
+            lastModified: "2026-12-17T14:00:00.000Z",
+          },
+          {
+            name: "fresh-change",
+            status: "no-tasks",
+            completedTasks: 0,
+            totalTasks: 0,
+            lastModified: "2026-12-16T09:30:00.000Z",
+          },
+          {
+            name: "done-change",
+            status: "complete",
+            completedTasks: 4,
+            totalTasks: 4,
+            lastModified: "2026-12-15T08:00:00.000Z",
+          },
+        ]);
+
+        // 4. getStatus delegates `status --change <name> --json` in the
+        //    resolved scope and normalizes the real artifact graph payload.
+        //    The planning home keeps only the frozen three-field shape (the
+        //    backend's `defaultSchema` is not part of the core contract).
+        //    A `skipped` artifact normalizes to `done`: the backend itself
+        //    counts skip_specs artifacts in its completed set (fact:
+        //    OpenSpec 1.13.0 `loadChangeContext`), and the do-not-create
+        //    signal is preserved separately by the instructions contract.
+        const statusRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            changeName: "demo-change",
+            schemaName: "goulart-sdd",
+            planningHome: {
+              kind: "repo",
+              root: "/resolved/scope/root",
+              changesDir: "/resolved/scope/root/openspec/changes",
+              defaultSchema: "goulart-sdd",
+            },
+            changeRoot: "/resolved/scope/root/openspec/changes/demo-change",
+            artifactPaths: {
+              proposal: {
+                outputPath: "proposal.md",
+                resolvedOutputPath:
+                  "/resolved/scope/root/openspec/changes/demo-change/proposal.md",
+                existingOutputPaths: [
+                  "/resolved/scope/root/openspec/changes/demo-change/proposal.md",
+                ],
+              },
+              specs: {
+                outputPath: "specs/**/*.md",
+                resolvedOutputPath:
+                  "/resolved/scope/root/openspec/changes/demo-change/specs/**/*.md",
+                existingOutputPaths: [],
+              },
+              tasks: {
+                outputPath: "tasks.md",
+                resolvedOutputPath:
+                  "/resolved/scope/root/openspec/changes/demo-change/tasks.md",
+                existingOutputPaths: [],
+              },
+            },
+            isPlanningComplete: false,
+            isComplete: false,
+            applyRequires: ["tasks"],
+            nextSteps: [],
+            actionContext: {
+              mode: "repo-local",
+              sourceOfTruth: "repo",
+              planningArtifacts: ["proposal", "specs", "tasks"],
+              linkedContext: [],
+              allowedEditRoots: ["/resolved/scope/root"],
+              requiresAffectedAreaSelection: false,
+              constraints: [
+                "Repo-local change artifacts and implementation edits are scoped to this project.",
+              ],
+            },
+            artifacts: [
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+              {
+                id: "specs",
+                outputPath: "specs/**/*.md",
+                status: "skipped",
+                requires: ["proposal"],
+              },
+              {
+                id: "tasks",
+                outputPath: "tasks.md",
+                status: "blocked",
+                requires: ["proposal"],
+                missingDeps: ["proposal"],
+              },
+            ],
+            root: { path: "/resolved/scope/root", source: "nearest" },
+          }),
+        });
+        const status = await new OpenSpecEngine({ ports: statusRun.ports }).getStatus(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+        );
+
+        expect(statusRun.calls).toHaveLength(1);
+        expect(statusRun.calls[0]?.options.cwd).toBe("/resolved/scope/root");
+        expect(statusRun.calls[0]?.args.slice(1)).toEqual([
+          "status",
+          "--change",
+          "demo-change",
+          "--json",
+        ]);
+        expect(status).toEqual({
+          name: "demo-change",
+          schemaName: "goulart-sdd",
+          planningHome: {
+            kind: "repo",
+            root: "/resolved/scope/root",
+            changesDir: "/resolved/scope/root/openspec/changes",
+          },
+          changeRoot: "/resolved/scope/root/openspec/changes/demo-change",
+          artifactPaths: {
+            proposal: {
+              outputPath: "proposal.md",
+              resolvedOutputPath:
+                "/resolved/scope/root/openspec/changes/demo-change/proposal.md",
+              existingOutputPaths: [
+                "/resolved/scope/root/openspec/changes/demo-change/proposal.md",
+              ],
+            },
+            specs: {
+              outputPath: "specs/**/*.md",
+              resolvedOutputPath:
+                "/resolved/scope/root/openspec/changes/demo-change/specs/**/*.md",
+              existingOutputPaths: [],
+            },
+            tasks: {
+              outputPath: "tasks.md",
+              resolvedOutputPath:
+                "/resolved/scope/root/openspec/changes/demo-change/tasks.md",
+              existingOutputPaths: [],
+            },
+          },
+          artifactStatuses: {
+            proposal: "done",
+            specs: "done",
+            tasks: "blocked",
+          },
+          actionContext: {
+            mode: "repo-local",
+            sourceOfTruth: "repo",
+            planningArtifacts: ["proposal", "specs", "tasks"],
+            linkedContext: [],
+            allowedEditRoots: ["/resolved/scope/root"],
+            requiresAffectedAreaSelection: false,
+            constraints: [
+              "Repo-local change artifacts and implementation edits are scoped to this project.",
+            ],
+          },
+          isPlanningComplete: false,
+        });
+
+        // 5. Invalid scope: NO_SCOPE is reported before any backend execution
+        //    for all three change operations (no backend mutation for an
+        //    unusable scope request).
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidEngine = new OpenSpecEngine({ ports: invalidScope.ports });
+        const invalidCreate = await captureAsyncError(
+          invalidEngine.createChange({ rootPath: "" }, "demo-change", "goulart-sdd"),
+        );
+        expect(invalidCreate).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        const invalidList = await captureAsyncError(invalidEngine.listChanges({ rootPath: "   " }));
+        expect(invalidList).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        const invalidStatus = await captureAsyncError(
+          invalidEngine.getStatus({ rootPath: "" }, "demo-change"),
+        );
+        expect(invalidStatus).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 6. Structured backend failure (duplicate change): the real
+        //    `{ change: null, status: [...] }` null-shape with exit code 1 is
+        //    preserved as a structured operation error with its diagnostics.
+        const duplicateRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            change: null,
+            status: [
+              {
+                severity: "error",
+                code: "change_error",
+                message:
+                  "Change 'demo-change' already exists at /resolved/scope/root/openspec/changes/demo-change",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const duplicateError = await captureAsyncError(
+          new OpenSpecEngine({ ports: duplicateRun.ports }).createChange(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+            "goulart-sdd",
+          ),
+        );
+
+        expect(duplicateError).toBeInstanceOf(BackendOperationError);
+        expect(duplicateError).toMatchObject({
+          name: "BackendOperationError",
+          code: BACKEND_OPERATION_ERROR_CODE,
+        });
+        expect((duplicateError as BackendOperationError).details).toMatchObject({
+          operation: "createChange",
+          reason: "backend-failure",
+          exitCode: 1,
+        });
+        expect(
+          (duplicateError as BackendOperationError).details.diagnostics,
+        ).toEqual([
+          {
+            severity: "error",
+            code: "change_error",
+            message:
+              "Change 'demo-change' already exists at /resolved/scope/root/openspec/changes/demo-change",
+          },
+        ]);
+
+        // 7. Real integration with the installed backend binary: a temporary
+        //    OpenSpec root proves create/list/status delegate to the real
+        //    commands, normalize real output, and never mutate beyond the
+        //    requested backend operation on failure.
+        const realRoot = createTempOpenSpecRoot(workRoot, "root-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+
+        const realHandle = await realEngine.createChange(
+          realScope,
+          "demo-change",
+          "spec-driven",
+        );
+        expect(realHandle.name).toBe("demo-change");
+        expect(realHandle.schemaName).toBe("spec-driven");
+        expect(realHandle.changeRoot).toBe(
+          join(realpathSync(realRoot), "openspec", "changes", "demo-change"),
+        );
+        expect(existsSync(join(realHandle.changeRoot, ".openspec.yaml"))).toBe(true);
+
+        const realSummaries = await realEngine.listChanges(realScope);
+        expect(realSummaries).toHaveLength(1);
+        expect(realSummaries[0]).toMatchObject({
+          name: "demo-change",
+          status: "no-tasks",
+          completedTasks: 0,
+          totalTasks: 0,
+        });
+        expect(typeof realSummaries[0]?.lastModified).toBe("string");
+
+        const realStatus = await realEngine.getStatus(realScope, "demo-change");
+        expect(realStatus.name).toBe("demo-change");
+        expect(realStatus.schemaName).toBe("spec-driven");
+        expect(realStatus.changeRoot).toBe(realHandle.changeRoot);
+        expect(realStatus.planningHome).toEqual({
+          kind: "repo",
+          root: realpathSync(realRoot),
+          changesDir: join(realpathSync(realRoot), "openspec", "changes"),
+        });
+        expect(realStatus.artifactPaths["proposal"]).toMatchObject({
+          outputPath: "proposal.md",
+          existingOutputPaths: [],
+        });
+        expect(realStatus.artifactStatuses["proposal"]).toBe("ready");
+        expect(realStatus.actionContext.mode).toBe("repo-local");
+        expect(realStatus.isPlanningComplete).toBe(false);
+
+        // A duplicate create fails with structured diagnostics and leaves the
+        // scope untouched (no mutation beyond the failed operation).
+        const realDuplicate = await captureAsyncError(
+          realEngine.createChange(realScope, "demo-change", "spec-driven"),
+        );
+        expect(realDuplicate).toBeInstanceOf(BackendOperationError);
+        expect(
+          (realDuplicate as BackendOperationError).details.diagnostics?.some(
+            (diagnostic) => diagnostic.code === "change_error",
+          ),
+        ).toBe(true);
+        const afterDuplicate = await realEngine.listChanges(realScope);
+        expect(afterDuplicate).toHaveLength(1);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "delegatesInstructions",
+    async () => {
+      // TP-079: instructions delegate to the real OpenSpec command in the
+      // resolved scope and return the enriched instruction, template,
+      // context, rules, and dependency information in the core-defined
+      // normalized shape.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-instr-"));
+      try {
+        // Backend-owned project config with user-authored context and rules
+        // (the real OpenSpec layout the engine normalizes from; the project
+        // rules map is engine-readable backend state, as in getContext).
+        const scopeRoot = createTempOpenSpecRoot(workRoot, "ctx-");
+        writeFileSync(
+          join(scopeRoot, "openspec", "config.yaml"),
+          [
+            "schema: goulart-sdd",
+            'context: "Goulart SDD project context for instruction tests."',
+            "rules:",
+            "  specs:",
+            "    - Use SHALL or MUST for normative requirements.",
+            "  tasks:",
+            "    - Keep tasks small.",
+            "",
+          ].join("\n"),
+        );
+
+        // 1. getInstructions delegates `instructions <artifact> --change
+        //    <name> --json` (with the resolved --store id) through the
+        //    deterministic runner and normalizes the real payload to the
+        //    contract-version-1 ArtifactInstructions shape: dependencies
+        //    become a keyed record, the optional skip signal and warning are
+        //    preserved, and rules carry both the project map and the
+        //    artifact-specific rules.
+        const instrRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            changeName: "demo-change",
+            artifactId: "proposal",
+            schemaName: "goulart-sdd",
+            changeDir: join(scopeRoot, "openspec", "changes", "demo-change"),
+            planningHome: {
+              kind: "repo",
+              root: scopeRoot,
+              changesDir: join(scopeRoot, "openspec", "changes"),
+              defaultSchema: "goulart-sdd",
+            },
+            outputPath: "proposal.md",
+            resolvedOutputPath: join(
+              scopeRoot,
+              "openspec",
+              "changes",
+              "demo-change",
+              "proposal.md",
+            ),
+            existingOutputPaths: [],
+            description: "Initial proposal document outlining the change",
+            instruction:
+              "Create the proposal document that establishes WHY this change is needed.",
+            context: "Goulart SDD project context for instruction tests.",
+            rules: ["Keep the proposal concise."],
+            template: "## Why\n\n<!-- Explain the motivation for this change. -->\n",
+            dependencies: [
+              {
+                id: "test-plan",
+                done: true,
+                path: "test-plan.md",
+                description: "Test plan defining validation approach",
+              },
+              {
+                id: "design",
+                done: false,
+                path: "design.md",
+                description: "Technical design document",
+              },
+            ],
+            unlocks: ["specs", "design"],
+            root: { path: scopeRoot, source: "nearest" },
+          }),
+        });
+        const instructions = await new OpenSpecEngine({ ports: instrRun.ports }).getInstructions(
+          { rootPath: scopeRoot, storeId: "st-9" },
+          "demo-change",
+          "proposal",
+        );
+
+        expect(instrRun.calls).toHaveLength(1);
+        const [instrCall] = instrRun.calls;
+        expect(instrCall?.command).toBe(process.execPath);
+        expect(instrCall?.options.shell).toBe(false);
+        expect(instrCall?.options.cwd).toBe(scopeRoot);
+        expect(instrCall?.args.slice(1)).toEqual([
+          "instructions",
+          "proposal",
+          "--change",
+          "demo-change",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(instructions).toEqual({
+          artifactId: "proposal",
+          instruction:
+            "Create the proposal document that establishes WHY this change is needed.",
+          template: "## Why\n\n<!-- Explain the motivation for this change. -->\n",
+          context: "Goulart SDD project context for instruction tests.",
+          rules: {
+            project: {
+              specs: ["Use SHALL or MUST for normative requirements."],
+              tasks: ["Keep tasks small."],
+            },
+            artifact: ["Keep the proposal concise."],
+          },
+          dependencies: {
+            "test-plan": {
+              done: true,
+              path: "test-plan.md",
+              description: "Test plan defining validation approach",
+            },
+            design: {
+              done: false,
+              path: "design.md",
+              description: "Technical design document",
+            },
+          },
+          warnings: [],
+        });
+        // The optional skip signal is absent when the backend did not report it.
+        expect(
+          Object.prototype.hasOwnProperty.call(instructions, "skipped"),
+        ).toBe(false);
+
+        // 2. A skip_specs artifact: the backend's `skipped: true` and `warning`
+        //    are preserved; an absent `context`/`rules` normalize to the
+        //    contract's empty shapes without inventing content.
+        const skipWarning =
+          "This change declares skip_specs: true in .openspec.yaml (no spec-level behavior changes), so this artifact is skipped.";
+        const skippedRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            changeName: "demo-change",
+            artifactId: "specs",
+            schemaName: "goulart-sdd",
+            changeDir: join(scopeRoot, "openspec", "changes", "demo-change"),
+            planningHome: {
+              kind: "repo",
+              root: scopeRoot,
+              changesDir: join(scopeRoot, "openspec", "changes"),
+              defaultSchema: "goulart-sdd",
+            },
+            outputPath: "specs/**/*.md",
+            resolvedOutputPath: join(
+              scopeRoot,
+              "openspec",
+              "changes",
+              "demo-change",
+              "specs",
+              "**",
+              "*.md",
+            ),
+            existingOutputPaths: [],
+            description: "Delta specs for the change",
+            instruction: "Create the delta spec files.",
+            template: "## ADDED Requirements\n",
+            dependencies: [],
+            unlocks: [],
+            skipped: true,
+            warning: skipWarning,
+            root: { path: scopeRoot, source: "nearest" },
+          }),
+        });
+        const skipped = await new OpenSpecEngine({ ports: skippedRun.ports }).getInstructions(
+          { rootPath: scopeRoot },
+          "demo-change",
+          "specs",
+        );
+
+        expect(skippedRun.calls[0]?.args.slice(1)).toEqual([
+          "instructions",
+          "specs",
+          "--change",
+          "demo-change",
+          "--json",
+        ]);
+        expect(skipped.skipped).toBe(true);
+        expect(skipped.warnings).toEqual([skipWarning]);
+        expect(skipped.context).toBe("");
+        expect(skipped.rules.artifact).toEqual([]);
+        expect(skipped.dependencies).toEqual({});
+
+        // 3. Invalid scope: NO_SCOPE is reported before any backend execution.
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).getInstructions(
+            { rootPath: "" },
+            "demo-change",
+            "proposal",
+          ),
+        );
+        expect(invalidError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 4. Structured backend failure (unknown artifact): the real
+        //    `{ status: [...] }` failure shape with exit code 1 is preserved
+        //    as a structured operation error with its diagnostics.
+        const unknownArtifact = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            status: [
+              {
+                severity: "error",
+                code: "change_error",
+                message:
+                  "Artifact 'ghost-artifact' not found in schema 'goulart-sdd'. Valid artifacts:\n  proposal\n  tasks",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const artifactError = await captureAsyncError(
+          new OpenSpecEngine({ ports: unknownArtifact.ports }).getInstructions(
+            { rootPath: scopeRoot },
+            "demo-change",
+            "ghost-artifact",
+          ),
+        );
+
+        expect(artifactError).toBeInstanceOf(BackendOperationError);
+        expect((artifactError as BackendOperationError).details).toMatchObject({
+          operation: "getInstructions",
+          reason: "backend-failure",
+          exitCode: 1,
+        });
+        expect((artifactError as Error).message).toContain("ghost-artifact");
+
+        // 5. Real integration with the installed backend binary: a temporary
+        //    OpenSpec root with real project context and rules proves the
+        //    enriched instruction, template, context, rules, and dependency
+        //    information come from the real backend command.
+        const realRoot = createTempOpenSpecRoot(workRoot, "instr-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          [
+            "schema: spec-driven",
+            'context: "Real backend context for instruction integration."',
+            "rules:",
+            "  tasks:",
+            "    - Keep tasks small.",
+            "",
+          ].join("\n"),
+        );
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await realEngine.createChange(realScope, "instr-change", "spec-driven");
+
+        const realInstructions = await realEngine.getInstructions(
+          realScope,
+          "instr-change",
+          "proposal",
+        );
+        expect(realInstructions.artifactId).toBe("proposal");
+        expect(realInstructions.instruction).toContain(
+          "Create the proposal document",
+        );
+        expect(realInstructions.template.length).toBeGreaterThan(0);
+        expect(realInstructions.context).toBe(
+          "Real backend context for instruction integration.",
+        );
+        expect(realInstructions.rules.project).toEqual({
+          tasks: ["Keep tasks small."],
+        });
+        // The spec-driven schema declares no rules for the proposal artifact.
+        expect(realInstructions.rules.artifact).toEqual([]);
+        // A fresh proposal has no dependencies in the spec-driven graph.
+        expect(realInstructions.dependencies).toEqual({});
+        expect(realInstructions.warnings).toEqual([]);
+        expect(
+          Object.prototype.hasOwnProperty.call(realInstructions, "skipped"),
+        ).toBe(false);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
       }
     },
     30_000,
