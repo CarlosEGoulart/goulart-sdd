@@ -1,4 +1,6 @@
-import { existsSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -10,16 +12,23 @@ import {
   OpenSpecEngine,
   resolveBackendDependency,
   resolveWorkflowEngine,
+  runBackend,
+  type BackendSpawnOptions,
+  type ResolvedBackendDependency,
 } from "@goulart-sdd/openspec-engine";
 
 /**
  * Engine package tests for resolving the pinned backend dependency (Task 5.1;
- * TP-067 through TP-070).
+ * TP-067 through TP-070) and for deterministic backend process execution
+ * (Task 5.2; TP-081 and TP-082).
  *
- * Process execution and backend command operations are deliberately out of
- * scope here; they belong to the later engine tasks. The resolver is exercised
- * both against the real installed workspace dependency and against injected
- * resolution mocks so missing/mismatched installs stay hermetic.
+ * Backend command operations are deliberately out of scope here; they belong
+ * to the later engine tasks. The resolver is exercised both against the real
+ * installed workspace dependency and against injected resolution mocks so
+ * missing/mismatched installs stay hermetic. The execution tests run the real
+ * installed binary without any global executable on PATH and exercise the
+ * spawn boundary through an injected port so argument/cwd/shell handling stays
+ * hermetic.
  */
 
 /** Resolution anchor for real module-graph resolution: this test file's path. */
@@ -174,5 +183,99 @@ describe("backend dependency resolution", () => {
     });
     expect((error as Error).message).toContain("1.13.0");
     expect((error as Error).message).toContain("1.12.0");
+  });
+});
+
+/**
+ * Hermetic stand-in for the real child process: the runner registers its
+ * output/error/close listeners through the injectable spawn port, and the test
+ * emits the process outcome deterministically.
+ */
+class FakeBackendChildProcess extends EventEmitter {
+  readonly stdout = new EventEmitter();
+  readonly stderr = new EventEmitter();
+}
+
+describe("backend process execution", () => {
+  it("runsWithoutGlobalOpenSpecExecutable", async () => {
+    // TP-081: with no global `openspec` executable reachable on PATH, the
+    // engine still resolves and executes the installed package dependency by
+    // launching the current Node executable with the resolved binary path.
+    const tempRoot = mkdtempSync(join(tmpdir(), "goulart-engine-exec-"));
+    const emptyBinDir = join(tempRoot, "bin");
+    mkdirSync(emptyBinDir);
+    try {
+      const resolved = resolveBackendDependency({ resolveFrom });
+      const result = await runBackend({
+        args: ["--version"],
+        cwd: tempRoot,
+        env: { ...process.env, PATH: emptyBinDir },
+      });
+
+      expect(result.command).toBe(process.execPath);
+      expect(result.args[0]).toBe(resolved.binaryPath);
+      expect(result.cwd).toBe(tempRoot);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe(BACKEND_REQUIRED_VERSION);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("executesBackendWithoutShell", async () => {
+    // TP-082: arguments are passed as an array without shell interpolation
+    // and the resolved scope root is the child process working directory.
+    const scopeRoot = "/resolved/scope/root";
+    const backend: ResolvedBackendDependency = {
+      packageName: BACKEND_PACKAGE_NAME,
+      requiredVersion: BACKEND_REQUIRED_VERSION,
+      version: BACKEND_REQUIRED_VERSION,
+      packageRoot: "/virtual/node_modules/@fission-ai/openspec",
+      manifestPath: "/virtual/node_modules/@fission-ai/openspec/package.json",
+      entrypoint: "/virtual/node_modules/@fission-ai/openspec/dist/index.js",
+      binaryPath: "/virtual/node_modules/@fission-ai/openspec/bin/openspec.js",
+    };
+    const spawnedCalls: Array<{
+      command: string;
+      args: readonly string[];
+      options: BackendSpawnOptions;
+    }> = [];
+    const child = new FakeBackendChildProcess();
+    const runPromise = runBackend({
+      backend,
+      args: ["list", "--json; rm -rf /tmp/should-not-run"],
+      cwd: scopeRoot,
+      ports: {
+        spawn: (command, args, options) => {
+          spawnedCalls.push({ command, args, options });
+          return child;
+        },
+      },
+    });
+
+    child.stdout.emit("data", '{"changes":[]}');
+    child.stderr.emit("data", "warning: nothing here\n");
+    child.emit("close", 0, null);
+
+    const result = await runPromise;
+
+    expect(spawnedCalls).toHaveLength(1);
+    const [call] = spawnedCalls;
+    expect(call).toBeDefined();
+    // Deterministic launch: the current Node executable with an argument
+    // array, never a shell string, and never a bare `openspec` lookup.
+    expect(call?.command).toBe(process.execPath);
+    expect(call?.args).toEqual([
+      backend.binaryPath,
+      "list",
+      "--json; rm -rf /tmp/should-not-run",
+    ]);
+    expect(call?.options.shell).toBe(false);
+    expect(call?.options.cwd).toBe(scopeRoot);
+    // stdout/stderr are captured and the exit code is propagated as a result.
+    expect(result.stdout).toBe('{"changes":[]}');
+    expect(result.stderr).toBe("warning: nothing here\n");
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
   });
 });

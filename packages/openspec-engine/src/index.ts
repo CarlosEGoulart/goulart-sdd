@@ -6,4 +6,5 @@ export const openspecEnginePackageBoundary = {
 } as const;
 
 export * from "./backend/dependency.js";
+export * from "./backend/runner.js";
 export * from "./engine.js";

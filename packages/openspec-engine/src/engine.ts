@@ -25,10 +25,11 @@ import {
  * The OpenSpec workflow engine behind the core `WorkflowEngine` contract.
  *
  * This module establishes the engine seam and the pinned backend dependency
- * resolution (Task 5.1). Backend process execution and the delegated
- * operations are implemented by the later engine tasks; until then each
- * operation reports a structured unavailable error instead of silently
- * succeeding or falling back to any other backend.
+ * resolution (Task 5.1). Deterministic backend process execution lives in
+ * `./backend/runner.js` (Task 5.2); the delegated operations are implemented
+ * by the later engine tasks, and until then each operation reports a
+ * structured unavailable error instead of silently succeeding or falling back
+ * to any other backend.
  */
 
 /** Stable error code for engine operations not yet implemented. */
