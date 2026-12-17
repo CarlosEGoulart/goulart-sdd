@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@fission-ai/openspec": "1.13.0",
-    "commander": "14.0.3"
+    "commander": "14.0.3",
+    "yaml": "2.9.1"
   }
 }
