@@ -1,0 +1,22 @@
+/**
+ * Core-owned safe and idempotent initialization policy.
+ *
+ * This module provides the deterministic, backend-neutral primitives behind
+ * re-init safety: content-hash managed-file detection, the managed-file
+ * inventory, per-file conflict decisions for Goulart config, adapter assets,
+ * and backend assets, and explicit orchestrator confirmation before any
+ * modified file may be overwritten. Filesystem timestamps never influence a
+ * decision (safe-initialization spec "User changes are preserved" and
+ * "Modified files are detected by content"; design.md "Runtime manifest").
+ *
+ * The CLI prompt flow and the concrete backend preparation that consume this
+ * policy are implemented by later tasks; this module stays pure and
+ * injectable.
+ */
+
+export * from "./conflicts.js";
+export * from "./filesystem.js";
+export * from "./hashing.js";
+export * from "./inventory.js";
+export * from "./paths.js";
+export * from "./types.js";
