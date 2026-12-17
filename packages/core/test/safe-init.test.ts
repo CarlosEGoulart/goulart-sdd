@@ -1,13 +1,23 @@
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import {
   authorizeManagedFileOverwrites,
   buildManagedFileInventory,
+  checkGoulartConfigCompatibility,
   createFileSystemManagedFileStateProvider,
+  detectExistingInstallation,
   hashManagedFileContent,
+  planSafeReinit,
   reconcileBackendConfig,
   resolveManagedFileConflicts,
   USER_BACKEND_CONFIG_KEYS,
@@ -26,13 +36,20 @@ import {
  * `context`, `rules`, `operations`, and other unmanaged keys while updating
  * only managed fields.
  *
+ * Task 4.3 primary coverage: TP-123 (safe-initialization "Re-init detects
+ * existing installation" / "Already initialized"), related TP-128 ("Clean
+ * re-init") and TP-130 ("Incompatible config triggers re-init prompt") —
+ * deterministic existing-installation detection, byte-identical clean re-init
+ * without prompts, and explicit prompt/confirmation on an incompatible/older
+ * config instead of a silent reset.
+ *
  * The policy is exercised through its pure, injectable surface: a managed-file
  * inventory built from canonical expectations, a state provider supplying
  * content hashes (never filesystem timestamps), per-file conflict resolution,
  * explicit orchestrator confirmation before any modified file may be
- * overwritten, and deterministic backend-config reconciliation. No CLI flow
- * and no concrete backend/filesystem integration is involved; those belong to
- * tasks 4.3/5.6/7.x.
+ * overwritten, deterministic backend-config reconciliation, and the composed
+ * safe re-init decision (task 4.3). No CLI flow and no concrete
+ * backend/filesystem integration is involved; those belong to tasks 5.6/7.x.
  */
 
 /** Canonical `.goulart/config.yaml` content the initializer would write. */
@@ -499,5 +516,282 @@ describe("safe initialization backend config reconciliation", () => {
     expect(() =>
       reconcileBackendConfig({ managedFields: { context: "user text" } }),
     ).toThrow(/not a managed/);
+  });
+});
+
+/**
+ * Task 4.3: deterministic existing-installation detection, byte-identical
+ * clean re-init, and explicit prompt on an incompatible/older config.
+ *
+ * Primary coverage: TP-123 (safe-initialization "Re-init detects existing
+ * installation" / "Already initialized"). Related coverage: TP-128 ("Clean
+ * re-init") and TP-130 ("Incompatible config triggers re-init prompt").
+ *
+ * Filesystem access stays isolated behind the injected state provider and the
+ * temp-repository fixture; no CLI command and no concrete backend preparation
+ * is exercised here (those belong to tasks 5.6 and 7.x).
+ */
+describe("safe re-initialization detection and prompts", () => {
+  /** Canonical managed-file set for one initialization. */
+  const REINIT_EXPECTATIONS = [
+    {
+      relativePath: ".goulart/config.yaml",
+      kind: "goulart-config" as const,
+      expectedContent: CANONICAL_CONFIG,
+    },
+    {
+      relativePath: ".opencode/commands/goulart-apply.md",
+      kind: "adapter-asset" as const,
+      expectedContent: "# goulart apply\n",
+    },
+    {
+      relativePath: "openspec/schemas/goulart-sdd/schema.yaml",
+      kind: "backend-asset" as const,
+      expectedContent: "name: goulart-sdd\n",
+    },
+  ];
+
+  it("detectsExistingInstallation", async () => {
+    // The initializer must detect an existing Goulart installation and inform
+    // the user before re-initializing (safe-initialization "Re-init detects
+    // existing installation" / "Already initialized"). Detection is
+    // deterministic and content-based: the authoritative `.goulart/config.yaml`
+    // marker or any other managed runtime artifact on disk is evidence.
+
+    // A fresh repository has no Goulart installation.
+    const emptyRoot = await mkdtemp(join(tmpdir(), "goulart-reinit-empty-"));
+    try {
+      const fresh = await detectExistingInstallation(
+        buildManagedFileInventory(REINIT_EXPECTATIONS),
+        createFileSystemManagedFileStateProvider(emptyRoot),
+      );
+      expect(fresh.installed).toBe(false);
+      expect(fresh.evidence.goulartConfigPresent).toBe(false);
+      expect(fresh.evidence.managedFilesPresent).toEqual([]);
+    } finally {
+      await rm(emptyRoot, { recursive: true, force: true });
+    }
+
+    // An already-initialized repository is detected through its authoritative
+    // config marker, with the observed managed files reported as evidence.
+    const installedRoot = await mkdtemp(join(tmpdir(), "goulart-reinit-installed-"));
+    try {
+      await mkdir(join(installedRoot, ".goulart"), { recursive: true });
+      await writeFile(
+        join(installedRoot, ".goulart", "config.yaml"),
+        CANONICAL_CONFIG,
+        "utf8",
+      );
+      await mkdir(join(installedRoot, ".opencode", "commands"), {
+        recursive: true,
+      });
+      await writeFile(
+        join(installedRoot, ".opencode", "commands", "goulart-apply.md"),
+        "# goulart apply\n",
+        "utf8",
+      );
+
+      const detection = await detectExistingInstallation(
+        buildManagedFileInventory(REINIT_EXPECTATIONS),
+        createFileSystemManagedFileStateProvider(installedRoot),
+      );
+      expect(detection.installed).toBe(true);
+      expect(detection.evidence.goulartConfigPresent).toBe(true);
+      expect(detection.evidence.managedFilesPresent).toEqual([
+        ".goulart/config.yaml",
+        ".opencode/commands/goulart-apply.md",
+      ]);
+
+      // Detection is deterministic and JSON-serializable: repeated runs with
+      // identical state produce identical results and no timestamps.
+      const repeated = await detectExistingInstallation(
+        buildManagedFileInventory(REINIT_EXPECTATIONS),
+        createFileSystemManagedFileStateProvider(installedRoot),
+      );
+      expect(JSON.parse(JSON.stringify(repeated))).toEqual(
+        JSON.parse(JSON.stringify(detection)),
+      );
+    } finally {
+      await rm(installedRoot, { recursive: true, force: true });
+    }
+
+    // A partial installation (managed runtime artifacts without the config
+    // marker) is still detected: the user must be informed before any
+    // re-initialization overwrites those artifacts.
+    const partial = await detectExistingInstallation(
+      buildManagedFileInventory(REINIT_EXPECTATIONS),
+      memoryProvider({
+        ".opencode/commands/goulart-apply.md": "# goulart apply\n",
+      }),
+    );
+    expect(partial.installed).toBe(true);
+    expect(partial.evidence.goulartConfigPresent).toBe(false);
+    expect(partial.evidence.managedFilesPresent).toEqual([
+      ".opencode/commands/goulart-apply.md",
+    ]);
+  });
+
+  it("cleanReinitIsByteIdentical", async () => {
+    // A clean re-init — no user changes between runs — completes without
+    // prompts and leaves the repository state byte-identical
+    // (safe-initialization "Init is idempotent for unmodified state" /
+    // "Clean re-init"). The policy reuses the task 4.1 managed-file inventory,
+    // content hashes, and conflict resolution: every clean managed file is
+    // `reconcile` (byte-identical rewrite) and nothing requires confirmation.
+
+    const rootPath = await mkdtemp(join(tmpdir(), "goulart-reinit-clean-"));
+    try {
+      // First initialization: write the canonical managed state.
+      for (const expectation of REINIT_EXPECTATIONS) {
+        await mkdir(join(rootPath, dirname(expectation.relativePath)), {
+          recursive: true,
+        });
+        await writeFile(
+          join(rootPath, expectation.relativePath),
+          expectation.expectedContent,
+          "utf8",
+        );
+      }
+      // Backend-owned config with user-authored content (task 4.2 policy).
+      await mkdir(join(rootPath, "openspec"), { recursive: true });
+      const backendConfigPath = join(rootPath, "openspec", "config.yaml");
+      await writeFile(backendConfigPath, USER_BACKEND_CONFIG, "utf8");
+
+      const inventory = buildManagedFileInventory(REINIT_EXPECTATIONS);
+      const provider = createFileSystemManagedFileStateProvider(rootPath);
+      const backendContentBefore = await readFile(backendConfigPath, "utf8");
+
+      // Second run: the re-init plan detects the installation, finds the
+      // config compatible, and requires no confirmation — no prompts.
+      const plan = await planSafeReinit({
+        inventory,
+        provider,
+        goulartConfigContent: CANONICAL_CONFIG,
+      });
+      expect(plan.detection.installed).toBe(true);
+      expect(plan.configCompatibility.status).toBe("compatible");
+      expect(plan.requiresConfirmation).toBe(false);
+      expect(plan.reasons).toEqual([]);
+      expect(plan.conflicts.requiresConfirmation).toBe(false);
+      expect(plan.conflicts.conflicts).toEqual([]);
+      for (const decision of plan.conflicts.decisions) {
+        expect(decision.confirmationRequired).toBe(false);
+        expect(decision.state).toBe("unmodified");
+        expect(decision.action).toBe("reconcile");
+      }
+
+      // Byte-identity: rewriting the canonical content over the clean state
+      // reproduces identical bytes, so the repository state after the clean
+      // re-init equals the state before it.
+      for (const entry of inventory.entries) {
+        const observedHash = await provider.readContentHash(entry.relativePath);
+        expect(observedHash).toBe(entry.expectedHash);
+      }
+      const backendReport = reconcileBackendConfig({
+        currentContent: backendContentBefore,
+        managedFields: { schema: "goulart-sdd" },
+      });
+      expect(backendReport.reconciledContent).toBe(backendContentBefore);
+      expect(backendReport.requiresConfirmation).toBe(false);
+
+      // The plan is deterministic and stable: a repeated clean re-init
+      // produces an identical, JSON-serializable result (no timestamps).
+      const repeated = await planSafeReinit({
+        inventory,
+        provider,
+        goulartConfigContent: CANONICAL_CONFIG,
+      });
+      expect(JSON.parse(JSON.stringify(repeated))).toEqual(
+        JSON.parse(JSON.stringify(plan)),
+      );
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("incompatibleConfigTriggersPrompt", async () => {
+    // An incompatible/older config — missing fields required by the current
+    // package version or an unusable document — must trigger an explicit
+    // prompt/confirmation instead of a silent reset (safe-initialization
+    // "Config schema evolution is acknowledged" / "Incompatible config
+    // triggers re-init prompt"; goulart-init "Config file preserved on
+    // re-init").
+
+    // Compatibility classification reuses the authoritative config contract.
+    expect(checkGoulartConfigCompatibility(undefined)).toEqual({
+      status: "absent",
+      issues: [],
+    });
+    expect(checkGoulartConfigCompatibility(CANONICAL_CONFIG)).toEqual({
+      status: "compatible",
+      issues: [],
+    });
+    // Hand-edited configs stay forward compatible when required fields remain.
+    expect(
+      checkGoulartConfigCompatibility(
+        `${CANONICAL_CONFIG}futureField: value\n`,
+      ).status,
+    ).toBe("compatible");
+
+    // An older config missing a required field is incompatible, with
+    // actionable deterministic issues naming the missing field.
+    const olderConfig = [
+      "schema: goulart-sdd",
+      "adapterVersion: 0.1.0",
+      "",
+    ].join("\n");
+    const older = checkGoulartConfigCompatibility(olderConfig);
+    expect(older.status).toBe("incompatible");
+    expect(older.issues.join(" ")).toMatch(/agent/);
+
+    // Unusable documents are incompatible too.
+    expect(checkGoulartConfigCompatibility("schema: [unclosed").status).toBe(
+      "incompatible",
+    );
+    expect(checkGoulartConfigCompatibility("- just\n- a list\n").status).toBe(
+      "incompatible",
+    );
+
+    // The re-init plan surfaces the incompatibility as an explicit
+    // confirmation requirement instead of silently resetting the config.
+    const plan = await planSafeReinit({
+      inventory: buildManagedFileInventory(REINIT_EXPECTATIONS),
+      provider: memoryProvider({
+        ".goulart/config.yaml": olderConfig,
+        ".opencode/commands/goulart-apply.md": "# goulart apply\n",
+        "openspec/schemas/goulart-sdd/schema.yaml": "name: goulart-sdd\n",
+      }),
+      goulartConfigContent: olderConfig,
+    });
+    expect(plan.detection.installed).toBe(true);
+    expect(plan.configCompatibility.status).toBe("incompatible");
+    expect(plan.requiresConfirmation).toBe(true);
+    expect(plan.reasons).toContain("config-incompatible");
+
+    // The incompatible config is preserved until the orchestrator obtains and
+    // records explicit confirmation (task 4.1 conflict policy reuse): nothing
+    // is overwritten silently.
+    const unconfirmed = authorizeManagedFileOverwrites(plan.conflicts, []);
+    const configDecision = unconfirmed.decisions.find(
+      (decision) => decision.relativePath === ".goulart/config.yaml",
+    );
+    expect(configDecision?.authorization).toBe("preserved-until-confirmed");
+
+    // A compatible but user-modified config still requires confirmation
+    // through the managed-file policy (no silent overwrite), without being
+    // classified as incompatible.
+    const modifiedPlan = await planSafeReinit({
+      inventory: buildManagedFileInventory(REINIT_EXPECTATIONS),
+      provider: memoryProvider({
+        ".goulart/config.yaml": MODIFIED_CONFIG,
+        ".opencode/commands/goulart-apply.md": "# goulart apply\n",
+        "openspec/schemas/goulart-sdd/schema.yaml": "name: goulart-sdd\n",
+      }),
+      goulartConfigContent: MODIFIED_CONFIG,
+    });
+    expect(modifiedPlan.configCompatibility.status).toBe("compatible");
+    expect(modifiedPlan.requiresConfirmation).toBe(true);
+    expect(modifiedPlan.reasons).toContain("modified-managed-files");
+    expect(modifiedPlan.reasons).not.toContain("config-incompatible");
   });
 });

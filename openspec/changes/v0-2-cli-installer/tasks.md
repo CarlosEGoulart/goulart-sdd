@@ -49,7 +49,7 @@
 
 - [x] 4.2 Preserve user-authored backend `context`, `rules`, `operations`, and other unmanaged configuration during backend reconciliation while updating only managed fields/assets. RED: add `packages/core/test/safe-init.test.ts::preservesUserBackendConfiguration` first and confirm the expected failure; GREEN: implement config merge/reconciliation; REFACTOR: separate managed from unmanaged keys; verify the test passes. Primary coverage: TP-127.
 
-- [ ] 4.3 Detect an existing installation, reconcile a clean re-init byte-identically, and prompt on an incompatible/older config instead of silently resetting it. RED: add `packages/core/test/safe-init.test.ts::detectsExistingInstallation`, `cleanReinitIsByteIdentical`, and `incompatibleConfigTriggersPrompt` first and confirm expected failures; GREEN: implement detection and version compatibility handling; REFACTOR: reuse the managed-file policy; verify the tests pass. Primary coverage: TP-123. Related coverage: TP-128, TP-130.
+- [x] 4.3 Detect an existing installation, reconcile a clean re-init byte-identically, and prompt on an incompatible/older config instead of silently resetting it. RED: add `packages/core/test/safe-init.test.ts::detectsExistingInstallation`, `cleanReinitIsByteIdentical`, and `incompatibleConfigTriggersPrompt` first and confirm expected failures; GREEN: implement detection and version compatibility handling; REFACTOR: reuse the managed-file policy; verify the tests pass. Primary coverage: TP-123. Related coverage: TP-128, TP-130.
 
 ## 5. OpenSpec Backend Engine
 
