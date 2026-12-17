@@ -41,7 +41,7 @@
 
 - [x] 3.4 Implement revision/diff-based freshness evaluation with conservative semantic fallback and a read-only lifecycle decision that never mutates artifacts or uses filesystem timestamps as proof. RED: add `packages/core/test/lifecycle.test.ts::usesRevisionEvidenceForFreshness` and `decisionDoesNotMutateArtifacts` first and confirm expected failures; GREEN: implement the injected revision provider and non-mutating evaluator; REFACTOR: isolate revision access; verify the tests pass. Primary coverage: TP-152. Related coverage: TP-153.
 
-- [ ] 3.5 Enforce the source architecture boundary so core, CLI, and adapter code cannot invoke or import OpenSpec internals; only the engine package may spawn the backend. RED: add `packages/core/test/architecture.test.ts::productionSourcesPassArchitectureBoundary` with a violating fixture and confirm it detects the fixture; GREEN: adjust package boundaries/composition so production passes; REFACTOR: centralize the scanner; verify source and fixture checks pass. Primary coverage: TP-154. Related coverage: TP-155.
+- [x] 3.5 Enforce the source architecture boundary so core, CLI, and adapter code cannot invoke or import OpenSpec internals; only the engine package may spawn the backend. RED: add `packages/core/test/architecture.test.ts::productionSourcesPassArchitectureBoundary` with a violating fixture and confirm it detects the fixture; GREEN: adjust package boundaries/composition so production passes; REFACTOR: centralize the scanner; verify source and fixture checks pass. Primary coverage: TP-154. Related coverage: TP-155.
 
 ## 4. Safe and Idempotent Initialization Policy
 
