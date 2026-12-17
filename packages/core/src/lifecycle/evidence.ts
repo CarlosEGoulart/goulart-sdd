@@ -74,8 +74,14 @@ export interface CodeReviewEvidence {
   readonly verdict: ReviewVerdict | null;
   /** Number of required implementation changes not yet applied. */
   readonly unappliedRequiredChanges: number;
+  /** Total number of explicitly recorded findings. */
+  readonly findingCount: number;
+  /** Findings whose human triage is missing or still pending. */
+  readonly pendingTriageCount: number;
   /** Number of findings whose blocking condition remains unresolved. */
   readonly unresolvedBlockingConditions: number;
+  /** Whether complete explicit human override evidence is recorded. */
+  readonly overrideEvidenceComplete: boolean;
 }
 
 /**

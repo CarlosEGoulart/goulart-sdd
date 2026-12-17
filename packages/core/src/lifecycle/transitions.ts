@@ -241,6 +241,9 @@ export function codeReviewGatePermits(
   if (evidence.unappliedRequiredChanges > 0) {
     return false;
   }
+  if (evidence.pendingTriageCount > 0) {
+    return false;
+  }
   return evidence.unresolvedBlockingConditions === 0;
 }
 
@@ -258,6 +261,11 @@ function codeReviewGateReason(evidence: CodeReviewEvidence | null): string {
   if (evidence.unappliedRequiredChanges > 0) {
     reasons.push(
       `${String(evidence.unappliedRequiredChanges)} unapplied required changes remain`,
+    );
+  }
+  if (evidence.pendingTriageCount > 0) {
+    reasons.push(
+      `${String(evidence.pendingTriageCount)} findings remain without human triage`,
     );
   }
   if (evidence.unresolvedBlockingConditions > 0) {

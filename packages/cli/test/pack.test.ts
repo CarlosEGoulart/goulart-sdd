@@ -201,5 +201,8 @@ describe("CLI package isolation", () => {
     } finally {
       await rm(workRoot, { recursive: true, force: true });
     }
-  });
+  // Packing and installing the published tarball resolves runtime dependencies
+  // from npm; keep this integration boundary above the default unit-test
+  // timeout without changing its assertions.
+  }, 60_000);
 });

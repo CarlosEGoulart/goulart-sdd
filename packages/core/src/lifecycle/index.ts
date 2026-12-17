@@ -6,6 +6,7 @@
  */
 
 export * from "./evidence.js";
+export * from "./extract.js";
 export * from "./transitions.js";
 export * from "./resolve.js";
 export * from "./gate.js";

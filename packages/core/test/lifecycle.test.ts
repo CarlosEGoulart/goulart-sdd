@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   assertAllowed,
   evaluateLifecycle,
+  extractCodeReviewEvidence,
+  extractPlanReviewEvidence,
+  extractVerifyEvidence,
   WorkflowGateError,
   type CodeReviewEvidence,
   type LifecycleEvidence,
@@ -54,7 +57,10 @@ function permissiveCodeReview(): CodeReviewEvidence {
   return {
     verdict: "APPROVE",
     unappliedRequiredChanges: 0,
+    findingCount: 0,
+    pendingTriageCount: 0,
     unresolvedBlockingConditions: 0,
+    overrideEvidenceComplete: false,
   };
 }
 
@@ -195,7 +201,10 @@ describe("lifecycle stage table", () => {
         codeReview: {
           verdict: "REVISE",
           unappliedRequiredChanges: 0,
+          findingCount: 1,
+          pendingTriageCount: 0,
           unresolvedBlockingConditions: 1,
+          overrideEvidenceComplete: false,
         },
       }),
     );
@@ -434,5 +443,157 @@ describe("mutating operation gate checks", () => {
       stage: "verification",
       unresolvedGateIds: ["VERIFY_NOT_PERMISSIVE"],
     });
+  });
+});
+
+describe("canonical lifecycle evidence extraction", () => {
+  const validPlanReview = `# Plan Review
+
+## Verdict
+
+**APPROVE**
+
+---
+
+## Required Changes
+
+None.
+
+---
+
+## Human Decision
+
+**STATUS:** OVERRIDDEN
+
+**Human Reason:** Explicit human waiver.
+
+---
+
+## Re-review / Override Evidence
+
+**Affected Inputs (if applicable):**
+
+| Input Path | Change Description |
+|---|---|
+| \`proposal.md\` | Material scope change. |
+
+**Re-review Waived:** Yes
+
+**Waiver Reason:** Waive the independent re-review condition for the corrected plan.
+
+**Review Freshness:** STALE
+`;
+
+  const validCodeReview = `# Code Review
+
+## Verdict
+
+**APPROVE_WITH_CHANGES**
+
+---
+
+## Required Changes
+
+### Change: RC-001
+
+**Requested Implementation Change:** Improve the error message.
+
+**Applied:** Yes
+
+**Materiality:** NON_MATERIAL
+
+---
+
+### Finding: F-001
+
+**Severity:** Suggestion
+**Category:** quality
+
+**Description:** Wording can be clearer.
+
+**Requires Implementation Change:** No
+
+**Blocking Condition:** No
+
+---
+
+### Triage: F-001
+
+**Disposition:** ACCEPT
+
+**Justification:** Non-blocking wording improvement accepted.
+`;
+
+  const validVerify = `# Verify
+
+## Decision
+
+**DECISION:** PASS
+
+### Decision Metadata
+
+**Reviewed Revision:** abc123
+**Decision Summary:** All checks passed.
+**Blocking Finding Count:** 0
+**Warning Count:** 0
+
+### Code Review Staleness
+
+**Freshness Result:** FRESH
+`;
+
+  it("recognizesPlanReviewEvidence", () => {
+    const evidence = extractPlanReviewEvidence(validPlanReview);
+
+    expect(evidence.verdict).toBe("APPROVE");
+    expect(evidence.humanStatus).toBe("OVERRIDDEN");
+    expect(evidence.unappliedRequiredChanges).toBe(0);
+    expect(evidence.overrideEvidenceComplete).toBe(true);
+    expect(evidence.fresh).toBe(false);
+  });
+
+  it("recognizesCodeReviewEvidence", () => {
+    const evidence = extractCodeReviewEvidence(validCodeReview);
+
+    expect(evidence.verdict).toBe("APPROVE_WITH_CHANGES");
+    expect(evidence.unappliedRequiredChanges).toBe(0);
+    expect(evidence.findingCount).toBe(1);
+    expect(evidence.pendingTriageCount).toBe(0);
+    expect(evidence.unresolvedBlockingConditions).toBe(0);
+  });
+
+  it("recognizesVerifyEvidence", () => {
+    const evidence = extractVerifyEvidence(validVerify);
+
+    expect(evidence).toMatchObject({
+      decision: "PASS",
+      blockingFindingCount: 0,
+      warningCount: 0,
+      fresh: true,
+    });
+  });
+
+  it("treatsMalformedEvidenceAsUnresolved", () => {
+    const ambiguousPlanReview = extractPlanReviewEvidence(validPlanReview.replace(
+      "**APPROVE**",
+      "**APPROVE** | **APPROVE_WITH_CHANGES** | **REVISE**",
+    ));
+    expect(ambiguousPlanReview.verdict).toBeNull();
+
+    const missingHumanStatus = extractPlanReviewEvidence(
+      validPlanReview.replace("**STATUS:** OVERRIDDEN", "**STATUS:**"),
+    );
+    expect(missingHumanStatus.humanStatus).toBeNull();
+
+    const blockingCodeReview = extractCodeReviewEvidence(
+      validCodeReview.replace("**Blocking Condition:** No", "**Blocking Condition:** Yes"),
+    );
+    expect(blockingCodeReview.unresolvedBlockingConditions).toBe(1);
+    expect(blockingCodeReview.pendingTriageCount).toBe(0);
+
+    const invalidVerify = extractVerifyEvidence(
+      validVerify.replace("**DECISION:** PASS", "**DECISION:** _____"),
+    );
+    expect(invalidVerify.decision).toBeNull();
   });
 });
