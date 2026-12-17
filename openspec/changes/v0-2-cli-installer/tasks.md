@@ -19,7 +19,7 @@
 
 - [x] 1.2 Create `packages/core`, `packages/opencode-adapter`, and `packages/openspec-engine` as internal workspaces and configure the CLI build to bundle them while externalizing runtime third-party dependencies. RED: add `packages/cli/test/pack.test.ts::isolatedInstallResolvesNoWorkspacePackages` first and confirm the unpublished-workspace failure; GREEN: configure source imports/`noExternal` and package boundaries; REFACTOR: keep one composition root; verify the test and bundle inspection pass. Primary coverage: TP-044. Related coverage: TP-122.
 
-- [ ] 1.3 Move the canonical five commands, five skills, Goulart schema, and schema templates into a core-owned asset source tree with deterministic generation/copy rules and no duplicate adapter-owned methodology. RED: add `packages/opencode-adapter/test/install.test.ts::installsCanonicalCorePayloads` first and confirm the missing canonical assets fail; GREEN: create the asset tree and export it through core; REFACTOR: centralize version substitution; verify the test and byte-stability check pass. Primary coverage: TP-060.
+- [x] 1.3 Move the canonical five commands, five skills, Goulart schema, and schema templates into a core-owned asset source tree with deterministic generation/copy rules and no duplicate adapter-owned methodology. RED: add `packages/opencode-adapter/test/install.test.ts::installsCanonicalCorePayloads` first and confirm the missing canonical assets fail; GREEN: create the asset tree and export it through core; REFACTOR: centralize version substitution; verify the test and byte-stability check pass. Primary coverage: TP-060.
 
 ## 2. Core Contracts, Configuration, and Engine Boundary
 
