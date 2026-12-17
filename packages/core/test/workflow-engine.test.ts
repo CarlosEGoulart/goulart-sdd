@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   WORKFLOW_ENGINE_METHODS,
   WorkflowScopeError,
+  WorkflowService,
   assertWorkflowScope,
   type ArchiveResult,
   type ArtifactInstructions,
@@ -234,5 +235,78 @@ describe("WorkflowEngine contract", () => {
       WorkflowScopeError,
     );
     expect(engine.receivedScopes).toEqual([]);
+  });
+});
+
+describe("WorkflowService delegation", () => {
+  it("delegatesOperationsToConfiguredEngine", async () => {
+    const engine = new ContractProbeEngine();
+    const service = new WorkflowService(engine);
+    const scope = await service.resolveScope({
+      root: "/explicit/service/root",
+      storeId: "explicit-store",
+    });
+
+    const prepared = await service.prepare(scope);
+    const context = await service.context(scope);
+    const stores = await service.stores(scope);
+    const created = await service.create(scope, "change", "goulart-sdd");
+    const changes = await service.list(scope);
+    const status = await service.status(scope, "change");
+    const instructions = await service.instructions(scope, "change", "tasks");
+    const validation = await service.validate(scope, "change", "tasks");
+    const archived = await service.archive(scope, "change");
+
+    expect(prepared.rootPath).toBe(scope.rootPath);
+    expect(context.rootPath).toBe(scope.rootPath);
+    expect(stores).toEqual([{ id: "explicit-store", root: scope.rootPath }]);
+    expect(created).toMatchObject({ name: "change", schemaName: "goulart-sdd" });
+    expect(changes).toEqual([]);
+    expect(status.name).toBe("change");
+    expect(instructions.artifactId).toBe("tasks");
+    expect(validation).toMatchObject({
+      changeName: "change",
+      artifactId: "tasks",
+      artifactReady: true,
+      deltaSpecsValid: true,
+    });
+    expect(archived).toMatchObject({ changeName: "change", completed: true });
+    expect(engine.receivedScopes).toHaveLength(10);
+    expect(engine.receivedScopes.every((item) => item === scope)).toBe(true);
+  });
+
+  it("engineContractUsesBackendPrimitiveTerms", () => {
+    expect(WORKFLOW_ENGINE_METHODS).toEqual([
+      "resolveScope",
+      "prepareBackend",
+      "getContext",
+      "listStores",
+      "createChange",
+      "listChanges",
+      "getStatus",
+      "getInstructions",
+      "validateArtifact",
+      "archiveChange",
+    ]);
+
+    const serviceMethods = Object.getOwnPropertyNames(WorkflowService.prototype)
+      .filter((name) => name !== "constructor")
+      .sort();
+    expect(serviceMethods).toEqual([
+      "archive",
+      "context",
+      "create",
+      "instructions",
+      "list",
+      "prepare",
+      "resolveScope",
+      "status",
+      "stores",
+      "validate",
+    ]);
+    expect(serviceMethods).not.toContain("plan");
+    expect(serviceMethods).not.toContain("review");
+    expect(serviceMethods).not.toContain("apply");
+    expect(serviceMethods).not.toContain("verify");
   });
 });
