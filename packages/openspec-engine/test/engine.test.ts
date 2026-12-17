@@ -20,8 +20,10 @@ import {
   BACKEND_OPERATION_ERROR_CODE,
   BACKEND_PACKAGE_NAME,
   BACKEND_REQUIRED_VERSION,
+  BACKEND_TRANSPORT_ERROR_CODE,
   BackendDependencyError,
   BackendOperationError,
+  BackendTransportError,
   OpenSpecEngine,
   resolveBackendDependency,
   resolveWorkflowEngine,
@@ -35,11 +37,12 @@ import {
  * Engine package tests for resolving the pinned backend dependency (Task 5.1;
  * TP-067 through TP-070), deterministic backend process execution (Task 5.2;
  * TP-081 and TP-082), scope/context/store delegation (Task 5.3; TP-076 and
- * TP-077), and change creation/list/status/instructions delegation
- * (Task 5.4; TP-078 and TP-079).
+ * TP-077), change creation/list/status/instructions delegation (Task 5.4;
+ * TP-078 and TP-079), and the artifact validation composition (Task 5.5;
+ * TP-083 through TP-086).
  *
- * Validation/prepare/archive delegation stays out of scope here; it belongs
- * to the later engine tasks (5.5–5.7). The resolver is exercised both against
+ * Prepare/archive delegation stays out of scope here; it belongs to the later
+ * engine tasks (5.6–5.7). The resolver is exercised both against
  * the real installed workspace dependency and against injected resolution
  * mocks so missing/mismatched installs stay hermetic. The execution tests run
  * the real installed binary without any global executable on PATH and
@@ -1443,6 +1446,712 @@ describe("backend change operation delegation (Task 5.4)", () => {
         expect(
           Object.prototype.hasOwnProperty.call(realInstructions, "skipped"),
         ).toBe(false);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
+/**
+ * A minimal real-shaped `status --change <name> --json` payload carrying the
+ * artifacts graph the Task 5.5 validation composition reads. The full status
+ * projection is covered by the Task 5.4 tests; here only the graph nodes
+ * (id, status, requires, missingDeps) matter.
+ */
+function validationStatusPayload(
+  artifacts: readonly Record<string, unknown>[],
+): string {
+  return JSON.stringify({
+    changeName: "demo-change",
+    schemaName: "spec-driven",
+    artifacts,
+    root: { path: "/resolved/scope/root", source: "nearest" },
+  });
+}
+
+/**
+ * A real-shaped `validate <change> --strict --json` validation report for
+ * `demo-change`, mirroring the backend's `printReport` JSON output (OpenSpec
+ * 1.13.0): one item, summary totals/byType, version, and root.
+ */
+function validationReportPayload(
+  valid: boolean,
+  issues: readonly Record<string, unknown>[],
+): string {
+  return JSON.stringify({
+    items: [
+      { id: "demo-change", type: "change", valid, issues, durationMs: 4 },
+    ],
+    summary: {
+      totals: { items: 1, passed: valid ? 1 : 0, failed: valid ? 0 : 1 },
+      byType: {
+        change: { items: 1, passed: valid ? 1 : 0, failed: valid ? 0 : 1 },
+      },
+    },
+    version: "1.0",
+    root: { path: "/resolved/scope/root", source: "nearest" },
+  });
+}
+
+/**
+ * A delta spec that passes OpenSpec 1.13.0 strict change validation: one
+ * ADDED requirement with SHALL text and one WHEN/THEN scenario, so the real
+ * backend reports valid: true (strict mode fails on any ERROR or WARNING).
+ */
+const STRICTLY_VALID_DELTA_SPEC = [
+  "## Purpose",
+  "",
+  "Lets users export their data from the product in a portable format so they are never locked in.",
+  "",
+  "## ADDED Requirements",
+  "",
+  "### Requirement: User can export data",
+  "The system SHALL allow users to export their data in CSV format.",
+  "",
+  "#### Scenario: Successful export",
+  "- **WHEN** the user requests a data export",
+  "- **THEN** the system produces a CSV file containing their data",
+  "",
+].join("\n");
+
+describe("backend validation delegation (Task 5.5)", () => {
+  it(
+    "reportsReadyArtifactAndValidDeltaSpecs",
+    async () => {
+      // TP-083: validateArtifact composes artifact readiness from the backend
+      // status graph with strict change/delta-spec validation, exposing
+      // artifactReady and deltaSpecsValid separately.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-validate-"));
+      try {
+        // 1. Scripted: the requested artifact is done with satisfied
+        //    dependencies and the strict validation report is valid; both
+        //    commands run through the deterministic runner in the resolved
+        //    scope with the resolved --store id.
+        const readyRun = createScriptedBackendRunner([
+          {
+            stdout: validationStatusPayload([
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+              {
+                id: "specs",
+                outputPath: "specs/**/*.md",
+                status: "ready",
+                requires: ["proposal"],
+              },
+              {
+                id: "tasks",
+                outputPath: "tasks.md",
+                status: "blocked",
+                requires: ["specs", "design"],
+                missingDeps: ["specs", "design"],
+              },
+            ]),
+          },
+          { stdout: validationReportPayload(true, []) },
+        ]);
+        const result = await new OpenSpecEngine({
+          ports: readyRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root", storeId: "st-9" },
+          "demo-change",
+          "proposal",
+        );
+
+        expect(readyRun.calls).toHaveLength(2);
+        const [statusCall, validateCall] = readyRun.calls;
+        expect(statusCall?.command).toBe(process.execPath);
+        expect(statusCall?.options.shell).toBe(false);
+        expect(statusCall?.options.cwd).toBe("/resolved/scope/root");
+        expect(statusCall?.args.slice(1)).toEqual([
+          "status",
+          "--change",
+          "demo-change",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(validateCall?.options.cwd).toBe("/resolved/scope/root");
+        expect(validateCall?.args.slice(1)).toEqual([
+          "validate",
+          "demo-change",
+          "--strict",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(result).toEqual({
+          changeName: "demo-change",
+          artifactId: "proposal",
+          artifactReady: true,
+          deltaSpecsValid: true,
+          issues: [],
+        });
+
+        // 2. Invalid scope: NO_SCOPE is reported before any backend
+        //    execution (no backend mutation for an unusable scope request).
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).validateArtifact(
+            { rootPath: "   " },
+            "demo-change",
+            "proposal",
+          ),
+        );
+        expect(invalidError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 3. Real integration with the installed backend binary: a change
+        //    with an existing proposal and a strictly valid delta spec
+        //    reports artifactReady and deltaSpecsValid true from the real
+        //    status graph and the real strict validation report.
+        const realRoot = createTempOpenSpecRoot(workRoot, "validate-ready-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await realEngine.createChange(realScope, "demo-change", "spec-driven");
+
+        const changeDir = join(
+          realpathSync(realRoot),
+          "openspec",
+          "changes",
+          "demo-change",
+        );
+        writeFileSync(
+          join(changeDir, "proposal.md"),
+          "# Proposal\n\nWhy: dogfood the validation composition end to end.\n",
+        );
+        mkdirSync(join(changeDir, "specs", "demo-capability"), {
+          recursive: true,
+        });
+        writeFileSync(
+          join(changeDir, "specs", "demo-capability", "spec.md"),
+          STRICTLY_VALID_DELTA_SPEC,
+        );
+
+        const realResult = await realEngine.validateArtifact(
+          realScope,
+          "demo-change",
+          "proposal",
+        );
+        expect(realResult).toEqual({
+          changeName: "demo-change",
+          artifactId: "proposal",
+          artifactReady: true,
+          deltaSpecsValid: true,
+          issues: [],
+        });
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "reportsArtifactNotReady",
+    async () => {
+      // TP-084: a missing artifact or an unsatisfied dependency reports
+      // artifactReady: false with the readiness issue identified, without
+      // conflating readiness with delta-spec validity.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-notready-"));
+      try {
+        // 1. Scripted: the backend status graph reports the artifact blocked
+        //    by unsatisfied dependencies (missingDeps preserved verbatim).
+        const blockedStatus = validationStatusPayload([
+          {
+            id: "proposal",
+            outputPath: "proposal.md",
+            status: "done",
+            requires: [],
+          },
+          {
+            id: "specs",
+            outputPath: "specs/**/*.md",
+            status: "ready",
+            requires: ["proposal"],
+          },
+          {
+            id: "design",
+            outputPath: "design.md",
+            status: "ready",
+            requires: ["proposal"],
+          },
+          {
+            id: "tasks",
+            outputPath: "tasks.md",
+            status: "blocked",
+            requires: ["specs", "design"],
+            missingDeps: ["specs", "design"],
+          },
+        ]);
+        const blockedRun = createScriptedBackendRunner([
+          { stdout: blockedStatus },
+          { stdout: validationReportPayload(true, []) },
+        ]);
+        const blocked = await new OpenSpecEngine({
+          ports: blockedRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "tasks",
+        );
+
+        expect(blocked).toEqual({
+          changeName: "demo-change",
+          artifactId: "tasks",
+          artifactReady: false,
+          deltaSpecsValid: true,
+          issues: [
+            {
+              code: "artifact-dependencies-unsatisfied",
+              message:
+                'The backend status graph reports artifact "tasks" of change "demo-change" blocked by unsatisfied dependencies: specs, design.',
+            },
+          ],
+        });
+
+        // 2. Scripted: an artifact absent from the status graph is reported
+        //    as missing, not as an operation failure.
+        const absentRun = createScriptedBackendRunner([
+          { stdout: blockedStatus },
+          { stdout: validationReportPayload(true, []) },
+        ]);
+        const absent = await new OpenSpecEngine({
+          ports: absentRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "ghost-artifact",
+        );
+
+        expect(absent.artifactReady).toBe(false);
+        expect(absent.deltaSpecsValid).toBe(true);
+        expect(absent.issues).toEqual([
+          {
+            code: "artifact-missing",
+            message:
+              'The backend status graph for change "demo-change" does not report artifact "ghost-artifact".',
+          },
+        ]);
+
+        // 3. Scripted: a ready-but-not-created artifact (dependencies
+        //    satisfied, no output yet) is not ready.
+        const notCreatedRun = createScriptedBackendRunner([
+          { stdout: blockedStatus },
+          { stdout: validationReportPayload(true, []) },
+        ]);
+        const notCreated = await new OpenSpecEngine({
+          ports: notCreatedRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "specs",
+        );
+
+        expect(notCreated.artifactReady).toBe(false);
+        expect(notCreated.issues).toEqual([
+          {
+            code: "artifact-not-created",
+            message:
+              'The backend status graph reports artifact "specs" of change "demo-change" ready to author (all dependencies done) but with no output yet.',
+          },
+        ]);
+
+        // 4. Scripted: an artifact whose output exists but whose required
+        //    dependency is not done is not "exists with satisfied
+        //    dependencies"; the composition reports the unsatisfied
+        //    dependency from the graph's own requires facts.
+        const incompleteRun = createScriptedBackendRunner([
+          {
+            stdout: validationStatusPayload([
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+              {
+                id: "specs",
+                outputPath: "specs/**/*.md",
+                status: "ready",
+                requires: ["proposal"],
+              },
+              {
+                id: "design",
+                outputPath: "design.md",
+                status: "ready",
+                requires: ["proposal"],
+              },
+              {
+                id: "tasks",
+                outputPath: "tasks.md",
+                status: "done",
+                requires: ["specs", "design"],
+              },
+            ]),
+          },
+          { stdout: validationReportPayload(true, []) },
+        ]);
+        const incomplete = await new OpenSpecEngine({
+          ports: incompleteRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "tasks",
+        );
+
+        expect(incomplete.artifactReady).toBe(false);
+        expect(incomplete.issues).toEqual([
+          {
+            code: "artifact-dependency-incomplete",
+            message:
+              'Artifact "tasks" of change "demo-change" exists, but its required dependencies are not done in the status graph: specs, design.',
+          },
+        ]);
+
+        // 5. Real integration with the installed backend binary: a fresh
+        //    change has tasks blocked by the real graph and proposal ready
+        //    but not created; both report artifactReady: false with the real
+        //    readiness issues.
+        const realRoot = createTempOpenSpecRoot(workRoot, "validate-notready-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await realEngine.createChange(realScope, "demo-change", "spec-driven");
+
+        const realTasks = await realEngine.validateArtifact(
+          realScope,
+          "demo-change",
+          "tasks",
+        );
+        expect(realTasks.artifactReady).toBe(false);
+        // The composed issues carry the readiness issue identified by code
+        // (the fresh change also contributes its delta-spec validation
+        // issues; their coverage is TP-085/TP-086).
+        const tasksReadiness = realTasks.issues.find(
+          (issue) => issue.code === "artifact-dependencies-unsatisfied",
+        );
+        expect(tasksReadiness).toBeDefined();
+        expect(tasksReadiness?.message).toContain("specs");
+        expect(tasksReadiness?.message).toContain("design");
+
+        const realProposal = await realEngine.validateArtifact(
+          realScope,
+          "demo-change",
+          "proposal",
+        );
+        expect(realProposal.artifactReady).toBe(false);
+        expect(
+          realProposal.issues.some(
+            (issue) => issue.code === "artifact-not-created",
+          ),
+        ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it("reportsInvalidDeltaSpecs", async () => {
+    // TP-085: strict change validation reporting invalid delta specs yields
+    // deltaSpecsValid: false with the validation issues preserved.
+    // 1. Scripted: the strict report is invalid (exit code 1 with a valid
+    //    JSON report) and its issues normalize to structured issues; the
+    //    validate command runs without a --store selector when the scope
+    //    selects none.
+    const invalidRun = createScriptedBackendRunner([
+      {
+        stdout: validationStatusPayload([
+          {
+            id: "proposal",
+            outputPath: "proposal.md",
+            status: "done",
+            requires: [],
+          },
+        ]),
+      },
+      {
+        stdout: validationReportPayload(false, [
+          {
+            level: "ERROR",
+            path: "file",
+            message:
+              "Change must have at least one delta. No deltas found. Ensure your change has a specs/ directory with capability folders.",
+          },
+        ]),
+        exitCode: 1,
+      },
+    ]);
+    const invalid = await new OpenSpecEngine({
+      ports: invalidRun.ports,
+    }).validateArtifact(
+      { rootPath: "/resolved/scope/root" },
+      "demo-change",
+      "proposal",
+    );
+
+    expect(invalidRun.calls).toHaveLength(2);
+    expect(invalidRun.calls[1]?.args.slice(1)).toEqual([
+      "validate",
+      "demo-change",
+      "--strict",
+      "--json",
+    ]);
+    expect(invalid).toEqual({
+      changeName: "demo-change",
+      artifactId: "proposal",
+      artifactReady: true,
+      deltaSpecsValid: false,
+      issues: [
+        {
+          code: "ERROR",
+          message:
+            "Change must have at least one delta. No deltas found. Ensure your change has a specs/ directory with capability folders.",
+          path: "file",
+        },
+      ],
+    });
+
+    // 2. A valid strict report can still carry non-ERROR issues (INFO): they
+    //    are preserved and deltaSpecsValid stays true from the report's own
+    //    valid flag, not from the absence of issues.
+    const infoRun = createScriptedBackendRunner([
+      {
+        stdout: validationStatusPayload([
+          {
+            id: "proposal",
+            outputPath: "proposal.md",
+            status: "done",
+            requires: [],
+          },
+        ]),
+      },
+      {
+        stdout: validationReportPayload(true, [
+          {
+            level: "INFO",
+            path: "demo-capability/spec.md",
+            message:
+              'Header "### Notes" in ## ADDED Requirements is not a "### Requirement:" header and is ignored by validation.',
+          },
+        ]),
+      },
+    ]);
+    const withInfo = await new OpenSpecEngine({
+      ports: infoRun.ports,
+    }).validateArtifact(
+      { rootPath: "/resolved/scope/root" },
+      "demo-change",
+      "proposal",
+    );
+
+    expect(withInfo.deltaSpecsValid).toBe(true);
+    expect(withInfo.issues).toEqual([
+      {
+        code: "INFO",
+        message:
+          'Header "### Notes" in ## ADDED Requirements is not a "### Requirement:" header and is ignored by validation.',
+        path: "demo-capability/spec.md",
+      },
+    ]);
+  });
+
+  it(
+    "parsesNonZeroValidationReport",
+    async () => {
+      // TP-086: a validation command that exits non-zero while returning a
+      // valid JSON validation report is a validation result, not a transport
+      // failure; real transport/output failures stay structured errors.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-nonzero-"));
+      try {
+        // 1. Scripted: exit code 1 with a valid JSON validation report
+        //    parses as a ValidationResult.
+        const nonZeroRun = createScriptedBackendRunner([
+          {
+            stdout: validationStatusPayload([
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+            ]),
+          },
+          {
+            stdout: validationReportPayload(false, [
+              {
+                level: "ERROR",
+                path: "file",
+                message: "Change must have at least one delta.",
+              },
+            ]),
+            exitCode: 1,
+          },
+        ]);
+        const parsed = await new OpenSpecEngine({
+          ports: nonZeroRun.ports,
+        }).validateArtifact(
+          { rootPath: "/resolved/scope/root" },
+          "demo-change",
+          "proposal",
+        );
+
+        expect(parsed).toEqual({
+          changeName: "demo-change",
+          artifactId: "proposal",
+          artifactReady: true,
+          deltaSpecsValid: false,
+          issues: [
+            {
+              code: "ERROR",
+              message: "Change must have at least one delta.",
+              path: "file",
+            },
+          ],
+        });
+
+        // 2. Scripted: non-zero exit with unparseable stdout is an operation
+        //    failure preserving the JSON parse error.
+        const garbageRun = createScriptedBackendRunner([
+          {
+            stdout: validationStatusPayload([
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+            ]),
+          },
+          { stdout: "not json at all", exitCode: 1 },
+        ]);
+        const garbageError = await captureAsyncError(
+          new OpenSpecEngine({ ports: garbageRun.ports }).validateArtifact(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+            "proposal",
+          ),
+        );
+
+        expect(garbageError).toBeInstanceOf(BackendOperationError);
+        expect((garbageError as BackendOperationError).details).toMatchObject({
+          operation: "validateArtifact",
+          reason: "invalid-json",
+          exitCode: 1,
+        });
+
+        // 3. Scripted: non-zero exit with the backend's structured failure
+        //    shape (unknown item) preserves its diagnostics as an operation
+        //    failure instead of a validation result.
+        const unknownRun = createScriptedBackendRunner([
+          {
+            stdout: validationStatusPayload([
+              {
+                id: "proposal",
+                outputPath: "proposal.md",
+                status: "done",
+                requires: [],
+              },
+            ]),
+          },
+          {
+            stdout: JSON.stringify({
+              status: [
+                {
+                  severity: "error",
+                  code: "unknown_item",
+                  message: "Unknown item 'demo-change'.",
+                },
+              ],
+            }),
+            exitCode: 1,
+          },
+        ]);
+        const unknownError = await captureAsyncError(
+          new OpenSpecEngine({ ports: unknownRun.ports }).validateArtifact(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+            "proposal",
+          ),
+        );
+
+        expect(unknownError).toBeInstanceOf(BackendOperationError);
+        expect((unknownError as BackendOperationError).details).toMatchObject({
+          operation: "validateArtifact",
+          reason: "backend-failure",
+          exitCode: 1,
+        });
+        expect((unknownError as BackendOperationError).details.diagnostics).toEqual(
+          [
+            {
+              severity: "error",
+              code: "unknown_item",
+              message: "Unknown item 'demo-change'.",
+            },
+          ],
+        );
+
+        // 4. A real transport failure (the process cannot start) stays a
+        //    transport error, never a validation result.
+        const throwingPorts: BackendRunPorts = {
+          spawn: () => {
+            throw new Error("spawn boom");
+          },
+        };
+        const transportError = await captureAsyncError(
+          new OpenSpecEngine({ ports: throwingPorts }).validateArtifact(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+            "proposal",
+          ),
+        );
+
+        expect(transportError).toBeInstanceOf(BackendTransportError);
+        expect((transportError as BackendTransportError).code).toBe(
+          BACKEND_TRANSPORT_ERROR_CODE,
+        );
+
+        // 5. Real integration with the installed backend binary: a fresh
+        //    change makes the real validate exit 1 (zero deltas) while
+        //    returning a valid JSON report; the engine parses it as a
+        //    validation result, not a transport failure.
+        const realRoot = createTempOpenSpecRoot(workRoot, "validate-nonzero-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await realEngine.createChange(realScope, "demo-change", "spec-driven");
+
+        const realResult = await realEngine.validateArtifact(
+          realScope,
+          "demo-change",
+          "proposal",
+        );
+        expect(realResult.deltaSpecsValid).toBe(false);
+        // The real strict report's ERROR issue is preserved among the
+        // composed issues (the fresh change also carries its readiness
+        // issue).
+        expect(
+          realResult.issues.some((issue) => issue.code === "ERROR"),
+        ).toBe(true);
       } finally {
         rmSync(workRoot, { recursive: true, force: true });
       }

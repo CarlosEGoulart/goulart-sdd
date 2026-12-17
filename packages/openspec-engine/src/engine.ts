@@ -12,6 +12,7 @@ import {
   type ChangeSummary,
   type GoulartConfig,
   type StoreSummary,
+  type ValidationIssue,
   type ValidationResult,
   type WorkflowContext,
   type WorkflowEngine,
@@ -26,6 +27,7 @@ import {
   buildNewChangeCommandArgs,
   buildStatusCommandArgs,
   buildStoreListCommandArgs,
+  buildValidateCommandArgs,
 } from "./backend/commands.js";
 import {
   resolveBackendDependency,
@@ -40,6 +42,7 @@ import {
 import {
   buildRepoPlanningHome,
   extractBackendDiagnostics,
+  normalizeArtifactGraph,
   normalizeArtifactInstructions,
   normalizeBackendProjectConfig,
   normalizeChangeHandle,
@@ -47,6 +50,8 @@ import {
   normalizeChangeSummaries,
   normalizeContextRootPayload,
   normalizeStoreSummaries,
+  normalizeValidationReportItem,
+  type ArtifactGraphNode,
   type BackendStatusDiagnostic,
 } from "./backend/normalizers.js";
 
@@ -67,17 +72,98 @@ function diagnosticSummary(
 }
 
 /**
+ * Artifact readiness composed from the normalized backend status graph
+ * (Task 5.5). Fact (OpenSpec 1.13.0 `formatChangeStatus`): `done` means the
+ * artifact output exists, `ready` means all dependencies are done but the
+ * artifact has no output yet, and `blocked` carries the `missingDeps` the
+ * backend itself reports. The composition mirrors those facts and adds only
+ * the design's explicit "exists with satisfied dependencies" check: a `done`
+ * artifact whose graph `requires` are not all `done` is reported with the
+ * unsatisfied dependencies named. No artifact prose is validated: the backend
+ * has no artifact-specific validator for proposal, design, review, or task
+ * Markdown.
+ */
+interface ArtifactReadiness {
+  readonly ready: boolean;
+  readonly issues: ValidationIssue[];
+}
+
+function composeArtifactReadiness(
+  graph: Readonly<Record<string, ArtifactGraphNode>>,
+  changeName: string,
+  artifactId: string,
+): ArtifactReadiness {
+  const node = graph[artifactId];
+  if (node === undefined) {
+    return {
+      ready: false,
+      issues: [
+        {
+          code: "artifact-missing",
+          message: `The backend status graph for change "${changeName}" does not report artifact "${artifactId}".`,
+        },
+      ],
+    };
+  }
+  if (node.status === "blocked") {
+    const dependencies =
+      node.missingDeps.length > 0
+        ? `: ${node.missingDeps.join(", ")}`
+        : "";
+    return {
+      ready: false,
+      issues: [
+        {
+          code: "artifact-dependencies-unsatisfied",
+          message: `The backend status graph reports artifact "${artifactId}" of change "${changeName}" blocked by unsatisfied dependencies${dependencies}.`,
+        },
+      ],
+    };
+  }
+  if (node.status === "ready") {
+    return {
+      ready: false,
+      issues: [
+        {
+          code: "artifact-not-created",
+          message: `The backend status graph reports artifact "${artifactId}" of change "${changeName}" ready to author (all dependencies done) but with no output yet.`,
+        },
+      ],
+    };
+  }
+  // The artifact exists (`done`; `skipped` normalizes to `done`): the design
+  // also requires satisfied dependencies, checked against the graph's own
+  // requires facts.
+  const unsatisfied = node.requires.filter(
+    (dependency) => graph[dependency]?.status !== "done",
+  );
+  if (unsatisfied.length > 0) {
+    return {
+      ready: false,
+      issues: [
+        {
+          code: "artifact-dependency-incomplete",
+          message: `Artifact "${artifactId}" of change "${changeName}" exists, but its required dependencies are not done in the status graph: ${unsatisfied.join(", ")}.`,
+        },
+      ],
+    };
+  }
+  return { ready: true, issues: [] };
+}
+
+/**
  * The OpenSpec workflow engine behind the core `WorkflowEngine` contract.
  *
  * This module establishes the engine seam, the pinned backend dependency
  * resolution (Task 5.1), deterministic backend process execution
  * (`./backend/runner.js`, Task 5.2), the scope/context/store delegation
- * (Task 5.3), and the change creation/list/status/instructions delegation
- * (Task 5.4): each delegated operation runs the corresponding real OpenSpec
- * JSON command in the resolved scope and normalizes the real backend output
- * into the core contract-version-1 payloads without inventing unavailable
- * fields. Validation and archive delegation is implemented by the later
- * engine tasks (5.5–5.7); until then those operations report a structured
+ * (Task 5.3), the change creation/list/status/instructions delegation
+ * (Task 5.4), and the artifact validation composition (Task 5.5): each
+ * delegated operation runs the corresponding real OpenSpec JSON command in
+ * the resolved scope and normalizes the real backend output into the core
+ * contract-version-1 payloads without inventing unavailable fields.
+ * Backend preparation and archive delegation are implemented by the later
+ * engine tasks (5.6–5.7); until then those operations report a structured
  * unavailable error instead of silently succeeding or falling back to any
  * other backend.
  */
@@ -540,12 +626,74 @@ export class OpenSpecEngine implements WorkflowEngine {
     throw this.buildDelegatedFailure("getInstructions", run, false, { scope });
   }
 
+  /**
+   * Compose artifact readiness from the backend status graph with strict
+   * change/delta-spec validation (Task 5.5; TP-083 through TP-086), exposing
+   * `artifactReady` and `deltaSpecsValid` separately.
+   *
+   * Fact (OpenSpec 1.13.0): the backend has no artifact-specific validator
+   * for proposal, design, review, or task Markdown, so this result never
+   * claims prose validation. Artifact readiness comes from the real
+   * `status --change <name> --json` graph (artifact existence and dependency
+   * readiness); `deltaSpecsValid` comes from the real
+   * `validate <change> --strict --json` report for the change's delta specs.
+   * A non-zero exit code with a valid JSON validation report is a validation
+   * result (`valid: false` with its issues preserved), not a transport
+   * failure; only unparseable output, payloads that are not a validation
+   * report for this change, and real process transport failures raise
+   * structured errors with the backend diagnostics preserved.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {BackendOperationError} when the status or validation command
+   *   fails or its payload cannot be normalized; structured backend
+   *   diagnostics are preserved.
+   * @throws {BackendTransportError} when the backend process cannot run.
+   */
   async validateArtifact(
-    _scope: WorkflowScope,
-    _changeName: string,
-    _artifactId: string,
+    scope: WorkflowScope,
+    changeName: string,
+    artifactId: string,
   ): Promise<ValidationResult> {
-    return this.unavailable("validateArtifact");
+    assertWorkflowScope(scope);
+
+    // 1. Artifact readiness from the backend status graph.
+    const statusRun = await this.runDelegatedJson(
+      buildStatusCommandArgs(changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const graph = normalizeArtifactGraph(statusRun.json);
+    if (graph === null) {
+      throw this.buildDelegatedFailure("validateArtifact", statusRun, false, {
+        scope,
+        changeName,
+        artifactId,
+      });
+    }
+    const readiness = composeArtifactReadiness(graph, changeName, artifactId);
+
+    // 2. Strict change/delta-spec validation. A non-zero exit with a valid
+    //    JSON validation report is already a result here; only payloads that
+    //    are not a validation report for this change fail the operation.
+    const validateRun = await this.runDelegatedJson(
+      buildValidateCommandArgs(changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const report = normalizeValidationReportItem(validateRun.json, changeName);
+    if (report === null) {
+      throw this.buildDelegatedFailure("validateArtifact", validateRun, false, {
+        scope,
+        changeName,
+        artifactId,
+      });
+    }
+
+    return {
+      changeName,
+      artifactId,
+      artifactReady: readiness.ready,
+      deltaSpecsValid: report.valid,
+      issues: [...readiness.issues, ...report.issues],
+    };
   }
 
   async archiveChange(

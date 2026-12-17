@@ -12,11 +12,12 @@ import type {
   ChangeTaskStatus,
   PlanningHome,
   StoreSummary,
+  ValidationIssue,
 } from "@goulart-sdd/core";
 
 /**
  * Pure normalizers translating real OpenSpec 1.13.0 output into the core
- * contract-version-1 payload shapes (Tasks 5.3–5.4).
+ * contract-version-1 payload shapes (Tasks 5.3–5.5).
  *
  * These functions are total, side-effect free, and mirror only fields the
  * backend actually exposes: the engine normalizes backend-specific output
@@ -426,6 +427,132 @@ export function normalizeChangeStatus(payload: unknown): ChangeStatus | null {
     actionContext,
     isPlanningComplete,
   };
+}
+
+/**
+ * One artifact node of the backend status graph, normalized for the Task 5.5
+ * validation composition. Fact (OpenSpec 1.13.0 `formatChangeStatus`): every
+ * graph entry carries `id`, `status`, and `requires`; `missingDeps` is
+ * reported only for blocked artifacts. `skipped` normalizes to `done` exactly
+ * as the status projection does (the backend counts skip_specs artifacts in
+ * its completed set).
+ */
+export interface ArtifactGraphNode {
+  readonly id: string;
+  readonly status: ArtifactStatus;
+  readonly requires: readonly string[];
+  readonly missingDeps: readonly string[];
+}
+
+/**
+ * Normalize the `artifacts` graph of a parsed `status --change <name> --json`
+ * payload into a keyed node record (Task 5.5). Returns `null` when the
+ * payload is not a status payload with a usable artifacts graph (for example
+ * the `{ status: [...] }` failure shape), so the caller can classify the
+ * failure.
+ */
+export function normalizeArtifactGraph(
+  payload: unknown,
+): Record<string, ArtifactGraphNode> | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const artifacts = payload["artifacts"];
+  if (!Array.isArray(artifacts)) {
+    return null;
+  }
+  const result: Record<string, ArtifactGraphNode> = {};
+  for (const entry of artifacts) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    const id = optionalString(entry["id"]);
+    const raw = entry["status"];
+    if (id === undefined || typeof raw !== "string") {
+      return null;
+    }
+    const status = ARTIFACT_STATUS_NORMALIZATION[raw];
+    if (status === undefined) {
+      return null;
+    }
+    const requires = stringArray(entry["requires"]);
+    if (requires === null) {
+      return null;
+    }
+    let missingDeps: readonly string[] = [];
+    if (entry["missingDeps"] !== undefined) {
+      const parsed = stringArray(entry["missingDeps"]);
+      if (parsed === null) {
+        return null;
+      }
+      missingDeps = parsed;
+    }
+    result[id] = { id, status, requires, missingDeps };
+  }
+  return result;
+}
+
+/**
+ * Normalize the validated-change item of a parsed
+ * `validate <change> --strict --json` report into the contract validation
+ * facts (Task 5.5).
+ *
+ * Fact (OpenSpec 1.13.0 `printReport`): the report carries one `items` entry
+ * per validated item with `id`, `type`, `valid`, `issues`
+ * (`{ level, path, message }`), and `durationMs`; a non-zero process exit
+ * accompanies `valid: false` while the report itself stays valid JSON. The
+ * normalizer matches the item for `changeName` with type `change` (a report
+ * item of another type — for example a same-named spec — is not a change
+ * delta-spec validation) and maps each issue level verbatim into the contract
+ * issue `code`: the backend exposes no per-issue code, and the level
+ * (ERROR/WARNING/INFO) is its only structured discriminator. Returns `null`
+ * when the payload is not a validation report for this change (for example
+ * the `{ status: [...] }` failure shape), so the caller can classify the
+ * failure.
+ */
+export function normalizeValidationReportItem(
+  payload: unknown,
+  changeName: string,
+): { readonly valid: boolean; readonly issues: ValidationIssue[] } | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const items = payload["items"];
+  if (!Array.isArray(items)) {
+    return null;
+  }
+  for (const entry of items) {
+    if (!isRecord(entry)) {
+      return null;
+    }
+    if (entry["id"] !== changeName || entry["type"] !== "change") {
+      continue;
+    }
+    const valid = entry["valid"];
+    const rawIssues = entry["issues"];
+    if (typeof valid !== "boolean" || !Array.isArray(rawIssues)) {
+      return null;
+    }
+    const issues: ValidationIssue[] = [];
+    for (const raw of rawIssues) {
+      if (!isRecord(raw)) {
+        return null;
+      }
+      const level = optionalString(raw["level"]);
+      const message = raw["message"];
+      if (level === undefined || typeof message !== "string") {
+        return null;
+      }
+      const path = optionalString(raw["path"]);
+      issues.push(
+        path === undefined
+          ? { code: level, message }
+          : { code: level, message, path },
+      );
+    }
+    return { valid, issues };
+  }
+  return null;
 }
 
 /**

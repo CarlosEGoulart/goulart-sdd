@@ -1,5 +1,5 @@
 /**
- * Backend CLI command builders for delegated operations (Tasks 5.3–5.4).
+ * Backend CLI command builders for delegated operations (Tasks 5.3–5.5).
  *
  * Every builder returns a pure argument array consumed by the single
  * deterministic JSON runner ({@link runBackendJson} in `./runner.js`); the
@@ -86,6 +86,24 @@ export function buildInstructionsCommandArgs(
 ): readonly string[] {
   return appendStoreFlag(
     ["instructions", artifactId, "--change", changeName, "--json"],
+    storeId,
+  );
+}
+
+/**
+ * Argument array for `openspec validate <change> --strict --json`, the strict
+ * change/delta-spec validation command (Task 5.5), optionally scoped to a
+ * store. Fact (OpenSpec 1.13.0 CLI registration): the top-level validate
+ * command accepts `--strict`, `--json`, and `--store <id>`; strict mode makes
+ * any ERROR or WARNING issue fail the report, and an invalid change exits
+ * non-zero while still emitting the JSON validation report.
+ */
+export function buildValidateCommandArgs(
+  changeName: string,
+  storeId?: string,
+): readonly string[] {
+  return appendStoreFlag(
+    ["validate", changeName, "--strict", "--json"],
     storeId,
   );
 }
