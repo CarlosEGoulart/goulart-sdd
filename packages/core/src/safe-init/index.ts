@@ -4,16 +4,19 @@
  * This module provides the deterministic, backend-neutral primitives behind
  * re-init safety: content-hash managed-file detection, the managed-file
  * inventory, per-file conflict decisions for Goulart config, adapter assets,
- * and backend assets, and explicit orchestrator confirmation before any
- * modified file may be overwritten. Filesystem timestamps never influence a
- * decision (safe-initialization spec "User changes are preserved" and
- * "Modified files are detected by content"; design.md "Runtime manifest").
+ * and backend assets, explicit orchestrator confirmation before any modified
+ * file may be overwritten, and deterministic reconciliation of backend-owned
+ * configuration that preserves user-authored unmanaged keys. Filesystem
+ * timestamps never influence a decision (safe-initialization spec "User
+ * changes are preserved", "Modified files are detected by content", and "User
+ * backend context preserved"; design.md "Runtime manifest").
  *
  * The CLI prompt flow and the concrete backend preparation that consume this
  * policy are implemented by later tasks; this module stays pure and
  * injectable.
  */
 
+export * from "./backend-config.js";
 export * from "./conflicts.js";
 export * from "./filesystem.js";
 export * from "./hashing.js";

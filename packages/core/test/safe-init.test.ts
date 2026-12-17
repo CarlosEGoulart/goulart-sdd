@@ -1,29 +1,38 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import {
   authorizeManagedFileOverwrites,
   buildManagedFileInventory,
   createFileSystemManagedFileStateProvider,
   hashManagedFileContent,
+  reconcileBackendConfig,
   resolveManagedFileConflicts,
+  USER_BACKEND_CONFIG_KEYS,
   type ManagedFileStateProvider,
 } from "@goulart-sdd/core";
 
 /**
- * Safe and idempotent initialization policy (task 4.1).
+ * Safe and idempotent initialization policy (tasks 4.1 and 4.2).
  *
- * Primary coverage: TP-124 (safe-initialization "Modified config preserved"),
- * TP-125 ("Modified adapter files preserved"), TP-126 ("Modified backend
- * assets preserved"), and TP-129 ("Timestamp-only change").
+ * Task 4.1 primary coverage: TP-124 (safe-initialization "Modified config
+ * preserved"), TP-125 ("Modified adapter files preserved"), TP-126 ("Modified
+ * backend assets preserved"), and TP-129 ("Timestamp-only change").
+ *
+ * Task 4.2 primary coverage: TP-127 (safe-initialization "User backend context
+ * preserved") — backend-owned configuration reconciliation keeps user-authored
+ * `context`, `rules`, `operations`, and other unmanaged keys while updating
+ * only managed fields.
  *
  * The policy is exercised through its pure, injectable surface: a managed-file
  * inventory built from canonical expectations, a state provider supplying
  * content hashes (never filesystem timestamps), per-file conflict resolution,
- * and explicit orchestrator confirmation before any modified file may be
- * overwritten. No CLI flow and no concrete backend integration is involved;
- * those belong to tasks 4.2/4.3/7.x.
+ * explicit orchestrator confirmation before any modified file may be
+ * overwritten, and deterministic backend-config reconciliation. No CLI flow
+ * and no concrete backend/filesystem integration is involved; those belong to
+ * tasks 4.3/5.6/7.x.
  */
 
 /** Canonical `.goulart/config.yaml` content the initializer would write. */
@@ -316,5 +325,179 @@ describe("safe initialization managed-file conflict policy", () => {
     } finally {
       await rm(rootPath, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * Realistic backend-owned `openspec/config.yaml` content (OpenSpec 1.13.0
+ * project-config shape) with user-authored `context`, `rules`, `operations`,
+ * and an extra unmanaged key (`store`).
+ */
+const USER_BACKEND_CONFIG = [
+  "schema: goulart-sdd",
+  "context: |",
+  "  User-authored project context.",
+  "  Second line preserved verbatim.",
+  "rules:",
+  "  specs:",
+  "    - Use SHALL for normative requirements.",
+  "  tasks:",
+  "    - Keep tasks small and focused.",
+  "operations:",
+  "  apply:",
+  "    guidance:",
+  "      - Follow the task checklist in order.",
+  "  archive:",
+  "    guidance:",
+  "      - Run the archive preflight first.",
+  "store: docs-store",
+  "",
+].join("\n");
+
+describe("safe initialization backend config reconciliation", () => {
+  it("preservesUserBackendConfiguration", () => {
+    // Backend reconciliation must preserve user-authored `context`, `rules`,
+    // `operations`, and other unmanaged configuration while reconciling only
+    // the fields required by the current backend version (safe-initialization
+    // "User backend context preserved"; design.md "Runtime manifest" /
+    // "OpenSpec process execution and backend preparation").
+    const report = reconcileBackendConfig({
+      currentContent: USER_BACKEND_CONFIG,
+      managedFields: { schema: "goulart-sdd" },
+    });
+
+    // User-authored unmanaged configuration is not a managed-content
+    // conflict: reconciliation proceeds without prompting.
+    expect(report.requiresConfirmation).toBe(false);
+    expect(report.action).toBe("reconcile");
+
+    const reconciled = parse(report.reconciledContent) as Record<
+      string,
+      unknown
+    >;
+
+    // Only the managed schema selection is reconciled.
+    expect(reconciled["schema"]).toBe("goulart-sdd");
+
+    // User-authored content is preserved semantically, verbatim, and in the
+    // serialized output: nothing is silently discarded.
+    expect(reconciled["context"]).toBe(
+      "User-authored project context.\nSecond line preserved verbatim.\n",
+    );
+    expect(reconciled["rules"]).toEqual({
+      specs: ["Use SHALL for normative requirements."],
+      tasks: ["Keep tasks small and focused."],
+    });
+    expect(reconciled["operations"]).toEqual({
+      apply: { guidance: ["Follow the task checklist in order."] },
+      archive: { guidance: ["Run the archive preflight first."] },
+    });
+    expect(reconciled["store"]).toBe("docs-store");
+    expect(report.reconciledContent).toContain(
+      "User-authored project context.",
+    );
+
+    // Managed vs unmanaged keys are modeled explicitly: no managed value was
+    // written, every unmanaged key from the current content is reported as
+    // preserved (sorted, deterministic), and the spec-named unmanaged keys
+    // are all covered.
+    expect(report.updatedManagedKeys).toEqual([]);
+    expect(report.replacedManagedKeys).toEqual([]);
+    expect(report.preservedUserKeys).toEqual([
+      "context",
+      "operations",
+      "rules",
+      "store",
+    ]);
+    for (const key of USER_BACKEND_CONFIG_KEYS) {
+      expect(report.preservedUserKeys).toContain(key);
+    }
+
+    // The reconciled content is hashed through the shared safe-init content
+    // hasher (task 4.1 policy reuse).
+    expect(report.reconciledHash).toBe(
+      hashManagedFileContent(report.reconciledContent),
+    );
+  });
+
+  it("backendConfigReconciliationIsIdempotent", () => {
+    // An absent backend config is created with only managed fields; repeated
+    // reconciliation is byte-identical and deterministic.
+    const created = reconcileBackendConfig({
+      managedFields: { schema: "goulart-sdd" },
+    });
+    expect(created.action).toBe("create");
+    expect(created.requiresConfirmation).toBe(false);
+    expect(parse(created.reconciledContent)).toEqual({
+      schema: "goulart-sdd",
+    });
+
+    const recreated = reconcileBackendConfig({
+      currentContent: created.reconciledContent,
+      managedFields: { schema: "goulart-sdd" },
+    });
+    expect(recreated.reconciledContent).toBe(created.reconciledContent);
+    expect(recreated.action).toBe("reconcile");
+    expect(recreated.updatedManagedKeys).toEqual([]);
+    expect(recreated.requiresConfirmation).toBe(false);
+
+    // User configuration survives repeated reconciliation byte-identically.
+    const first = reconcileBackendConfig({
+      currentContent: USER_BACKEND_CONFIG,
+      managedFields: { schema: "goulart-sdd" },
+    });
+    const again = reconcileBackendConfig({
+      currentContent: first.reconciledContent,
+      managedFields: { schema: "goulart-sdd" },
+    });
+    expect(again.reconciledContent).toBe(first.reconciledContent);
+    expect(again.action).toBe("reconcile");
+    expect(again.updatedManagedKeys).toEqual([]);
+  });
+
+  it("flagsModifiedManagedBackendValueForConfirmation", () => {
+    // A user-modified managed value is managed-content modification: under
+    // the task 4.1 conflict policy it requires explicit confirmation instead
+    // of being silently overwritten — while user-authored unmanaged content
+    // is still preserved in the proposed reconciled content.
+    const report = reconcileBackendConfig({
+      currentContent: [
+        "schema: spec-driven",
+        "context: |",
+        "  User context must survive the conflict decision.",
+        "",
+      ].join("\n"),
+      managedFields: { schema: "goulart-sdd" },
+    });
+
+    expect(report.action).toBe("requires-confirmation");
+    expect(report.requiresConfirmation).toBe(true);
+    expect(report.replacedManagedKeys).toEqual(["schema"]);
+    expect(report.updatedManagedKeys).toEqual(["schema"]);
+    expect(report.preservedUserKeys).toEqual(["context"]);
+
+    const proposed = parse(report.reconciledContent) as Record<string, unknown>;
+    expect(proposed["schema"]).toBe("goulart-sdd");
+    expect(proposed["context"]).toBe(
+      "User context must survive the conflict decision.\n",
+    );
+
+    // A missing managed key is added without confirmation: nothing
+    // user-authored is overwritten, so no prompt is needed.
+    const added = reconcileBackendConfig({
+      currentContent: ["context: |", "  kept", ""].join("\n"),
+      managedFields: { schema: "goulart-sdd" },
+    });
+    expect(added.action).toBe("reconcile");
+    expect(added.requiresConfirmation).toBe(false);
+    expect(added.updatedManagedKeys).toEqual(["schema"]);
+    expect(added.replacedManagedKeys).toEqual([]);
+    expect(parse(added.reconciledContent)["context"]).toBe("kept\n");
+
+    // The managed/unmanaged model is explicit: an unmanaged key can never be
+    // passed as a managed field.
+    expect(() =>
+      reconcileBackendConfig({ managedFields: { context: "user text" } }),
+    ).toThrow(/not a managed/);
   });
 });
