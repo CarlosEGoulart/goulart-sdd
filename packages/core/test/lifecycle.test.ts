@@ -1,7 +1,11 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertAllowed,
   evaluateLifecycle,
+  evaluateRevisionFreshness,
   extractCodeReviewEvidence,
   extractPlanReviewEvidence,
   extractVerifyEvidence,
@@ -591,9 +595,181 @@ None.
     expect(blockingCodeReview.unresolvedBlockingConditions).toBe(1);
     expect(blockingCodeReview.pendingTriageCount).toBe(0);
 
+    // A finding whose blocking-condition marker is missing entirely never
+    // resolves by inference: the malformed evidence keeps the condition
+    // unresolved instead of being read as an explicit "No".
+    const missingBlockingMarker = extractCodeReviewEvidence(
+      validCodeReview.replace("**Blocking Condition:** No\n", ""),
+    );
+    expect(missingBlockingMarker.findingCount).toBe(1);
+    expect(missingBlockingMarker.unresolvedBlockingConditions).toBe(1);
+
+    // Override evidence is incomplete when the affected-inputs table records
+    // no actual entries, even with the waiver markers present.
+    const emptyAffectedInputs = extractPlanReviewEvidence(
+      validPlanReview.replace(
+        "| Input Path | Change Description |\n|---|---|\n| `proposal.md` | Material scope change. |",
+        "| Input Path | Change Description |\n|---|---|",
+      ),
+    );
+    expect(emptyAffectedInputs.overrideEvidenceComplete).toBe(false);
+
+    // A blank override reason never completes override evidence.
+    const blankOverrideReason = extractCodeReviewEvidence(
+      validCodeReview.replace(
+        "**Justification:** Non-blocking wording improvement accepted.",
+        [
+          "**Justification:** Non-blocking wording improvement accepted.",
+          "",
+          "## Explicit Human Override",
+          "",
+          "**Override Invoked:** Yes",
+          "",
+          "**Waived Condition:** Wording finding condition.",
+          "",
+          "**Override Reason:**",
+          "",
+          "**Affected Review State / Inputs:** Wording finding state.",
+        ].join("\n"),
+      ),
+    );
+    expect(blankOverrideReason.overrideEvidenceComplete).toBe(false);
+
     const invalidVerify = extractVerifyEvidence(
       validVerify.replace("**DECISION:** PASS", "**DECISION:** _____"),
     );
     expect(invalidVerify.decision).toBeNull();
+  });
+});
+
+describe("revision-based lifecycle freshness", () => {
+  it("usesRevisionEvidenceForFreshness", async () => {
+    const changedReviewedInput = await evaluateRevisionFreshness(
+      {
+        reviewedRevision: "1111111",
+        reviewedPaths: ["openspec/changes/example/design.md"],
+      },
+      {
+        async getHeadRevision() {
+          return "2222222";
+        },
+        async diffPaths() {
+          return ["openspec/changes/example/design.md"];
+        },
+      },
+    );
+    expect(changedReviewedInput).toMatchObject({
+      fresh: false,
+      method: "REVISION_DIFF",
+    });
+    expect(changedReviewedInput.evidence).toContain("design.md");
+
+    const unrelatedChange = await evaluateRevisionFreshness(
+      {
+        reviewedRevision: "1111111",
+        reviewedPaths: ["openspec/changes/example/design.md"],
+      },
+      {
+        async getHeadRevision() {
+          return "2222222";
+        },
+        async diffPaths() {
+          return ["packages/core/src/config/loader.ts"];
+        },
+      },
+    );
+    expect(unrelatedChange).toMatchObject({
+      fresh: true,
+      method: "REVISION_DIFF",
+    });
+
+    const sameRevision = await evaluateRevisionFreshness(
+      {
+        reviewedRevision: "1111111",
+        reviewedPaths: ["design.md"],
+      },
+      {
+        async getHeadRevision() {
+          return "1111111";
+        },
+        async diffPaths() {
+          throw new Error("diff must not be required at the same revision");
+        },
+      },
+    );
+    expect(sameRevision).toMatchObject({
+      fresh: true,
+      method: "REVISION_DIFF",
+    });
+
+    const unavailableRevision = await evaluateRevisionFreshness(
+      {
+        reviewedRevision: "missing-revision",
+        reviewedPaths: ["design.md"],
+      },
+      {
+        async getHeadRevision() {
+          throw new Error("revision evidence unavailable");
+        },
+        async diffPaths() {
+          return [];
+        },
+      },
+    );
+    expect(unavailableRevision).toMatchObject({
+      fresh: false,
+      method: "SEMANTIC_FALLBACK",
+    });
+  });
+
+  it("decisionDoesNotMutateArtifacts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "goulart-lifecycle-"));
+    try {
+      const paths = {
+        tasks: join(root, "tasks.md"),
+        planReview: join(root, "plan-review.md"),
+        codeReview: join(root, "code-review.md"),
+        verify: join(root, "verify.md"),
+      };
+      const contents = {
+        tasks: "- [x] 1.1 Done\n- [ ] 1.2 Pending\n",
+        planReview: "# Plan Review\n",
+        codeReview: "# Code Review\n",
+        verify: "# Verify\n",
+      };
+      await writeFile(paths.tasks, contents.tasks, "utf8");
+      await writeFile(paths.planReview, contents.planReview, "utf8");
+      await writeFile(paths.codeReview, contents.codeReview, "utf8");
+      await writeFile(paths.verify, contents.verify, "utf8");
+
+      const before = await Promise.all(
+        Object.values(paths).map((path) => readFile(path, "utf8")),
+      );
+      const evidence = lifecycleEvidence({ taskState: { total: 2, checked: 1 } });
+      const decision = evaluateLifecycle(evidence);
+      await evaluateRevisionFreshness(
+        {
+          reviewedRevision: "1111111",
+          reviewedPaths: ["tasks.md"],
+        },
+        {
+          async getHeadRevision() {
+            return "1111111";
+          },
+          async diffPaths() {
+            return [];
+          },
+        },
+      );
+      const after = await Promise.all(
+        Object.values(paths).map((path) => readFile(path, "utf8")),
+      );
+
+      expect(decision.stage).toBe("implementation");
+      expect(after).toEqual(before);
+      expect(contents.tasks).toContain("- [ ] 1.2 Pending");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

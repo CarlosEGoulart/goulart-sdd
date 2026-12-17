@@ -183,7 +183,10 @@ function extractOverrideEvidenceComplete(source: string): boolean {
     affectedInputs,
   );
   const rows = [...affectedInputs.matchAll(/^\|\s*\x60?[^|\x60]+\x60?\s*\|\s*[^|]+\|$/gm)]
-    .filter((match) => !/^[\s|:-]+$/.test(match[0] ?? ""));
+    .filter((match) => {
+      const value = match[0] ?? "";
+      return !/^[\s|:-]+$/.test(value) && !/\|\s*Input Path\s*\|\s*Change Description\s*\|/.test(value);
+    });
   return header && rows.length > 0;
 }
 
@@ -215,7 +218,7 @@ export function extractPlanReviewEvidence(
 
 interface FindingRecord {
   readonly id: string;
-  readonly blocking: boolean;
+  readonly blocking: boolean | null;
   readonly triage: "ACCEPT" | "REJECT" | "DEFER" | null;
 }
 
@@ -233,7 +236,13 @@ function extractFindingRecords(source: string): FindingRecord[] {
     const end = findingMatches[index + 1]?.index ?? text.length;
     const block = text.slice(start, end);
     const blockingValues = markerValues(block, "Blocking Condition");
-    const blocking = blockingValues.length === 1 && blockingValues[0] === "Yes";
+    const blocking = blockingValues.length === 1
+      ? blockingValues[0] === "Yes"
+        ? true
+        : blockingValues[0] === "No"
+          ? false
+          : null
+      : null;
 
     const triageMatch = triageMatches.find(
       (match) => match[1] === findingMatch[1],
@@ -297,7 +306,7 @@ export function extractCodeReviewEvidence(
     // it under the Goulart code-review contract.
     unresolvedBlockingConditions: extractCodeReviewOverrideComplete(source)
       ? 0
-      : findings.filter((finding) => finding.blocking).length,
+      : findings.filter((finding) => finding.blocking !== false).length,
     overrideEvidenceComplete: extractCodeReviewOverrideComplete(source),
   };
 }
