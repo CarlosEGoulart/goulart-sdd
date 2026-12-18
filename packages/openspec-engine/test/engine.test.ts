@@ -3,17 +3,22 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_WORKFLOW_ENGINE,
   WORKFLOW_NO_SCOPE_ERROR_CODE,
+  getCanonicalMethodologyAssets,
   type GoulartConfig,
 } from "@goulart-sdd/core";
 import {
@@ -38,11 +43,12 @@ import {
  * TP-067 through TP-070), deterministic backend process execution (Task 5.2;
  * TP-081 and TP-082), scope/context/store delegation (Task 5.3; TP-076 and
  * TP-077), change creation/list/status/instructions delegation (Task 5.4;
- * TP-078 and TP-079), and the artifact validation composition (Task 5.5;
- * TP-083 through TP-086).
+ * TP-078 and TP-079), the artifact validation composition (Task 5.5; TP-083
+ * through TP-086), and the direct non-destructive backend preparation
+ * (Task 5.6; TP-071 through TP-075).
  *
- * Prepare/archive delegation stays out of scope here; it belongs to the later
- * engine tasks (5.6–5.7). The resolver is exercised both against
+ * Archive delegation stays out of scope here; it belongs to the later engine
+ * task (5.7). The resolver is exercised both against
  * the real installed workspace dependency and against injected resolution
  * mocks so missing/mismatched installs stay hermetic. The execution tests run
  * the real installed binary without any global executable on PATH and
@@ -2152,6 +2158,515 @@ describe("backend validation delegation (Task 5.5)", () => {
         expect(
           realResult.issues.some((issue) => issue.code === "ERROR"),
         ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
+/**
+ * Canonical Goulart schema assets owned by core: `schema.yaml` and its
+ * templates under `openspec/schemas/goulart-sdd/`. Backend preparation must
+ * install these bytes as managed backend assets (design.md "Runtime
+ * manifest").
+ */
+const canonicalMethodologyAssets = getCanonicalMethodologyAssets();
+const goulartSchemaAssetPaths = Object.keys(canonicalMethodologyAssets)
+  .filter((assetPath) => assetPath.startsWith("openspec/schemas/goulart-sdd/"))
+  .sort();
+
+/**
+ * The expected `managedFiles` list of the contract-version-1
+ * `BackendPreparation`: the backend-owned config plus every canonical Goulart
+ * schema asset, sorted by normalized path.
+ */
+const expectedBackendManagedFiles = [
+  "openspec/config.yaml",
+  ...goulartSchemaAssetPaths,
+].sort();
+
+/**
+ * The real `schema validate <name> --json` success report shape (OpenSpec
+ * 1.13.0): `{ name, path, valid, issues }` on stdout (the experimental note
+ * goes to stderr), exit code 0.
+ */
+function schemaValidationReportPayload(
+  schemaName: string,
+  rootPath: string,
+): string {
+  return JSON.stringify({
+    name: schemaName,
+    path: join(rootPath, "openspec", "schemas", schemaName),
+    valid: true,
+    issues: [],
+  });
+}
+
+/**
+ * Deterministic snapshot of every file under `<rootPath>/openspec` as a
+ * root-relative POSIX path -> UTF-8 content map. Used to prove byte-identical
+ * idempotency (TP-072) and that preparation never removes existing content
+ * (TP-075).
+ */
+function snapshotBackendFiles(rootPath: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const openspecDir = join(rootPath, "openspec");
+  if (!existsSync(openspecDir)) {
+    return files;
+  }
+  const walk = (directory: string, prefix: string): void => {
+    const entries = readdirSync(directory, { withFileTypes: true }).sort(
+      (left, right) =>
+        left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const relativePath = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(join(directory, entry.name), relativePath);
+      } else if (entry.isFile()) {
+        files[relativePath] = readFileSync(join(directory, entry.name), "utf8");
+      }
+    }
+  };
+  walk(openspecDir, "openspec");
+  return files;
+}
+
+describe("backend preparation (Task 5.6)", () => {
+  it(
+    "preparesBackendAssets",
+    async () => {
+      // TP-071: prepareBackend creates/reconciles the backend configuration
+      // and installs the Goulart schema/templates by direct reconciliation
+      // (never `openspec init`), then verifies the schema with the real
+      // `schema validate goulart-sdd --json` command.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-prepare-"));
+      try {
+        // 1. Scripted runner: assert the exact launch contract and the
+        //    contract-version-1 BackendPreparation payload.
+        const root = join(workRoot, "fresh-root");
+        mkdirSync(root);
+        const preparedRun = createScriptedBackendRunner({
+          stdout: schemaValidationReportPayload("goulart-sdd", root),
+        });
+        const preparation = await new OpenSpecEngine({
+          ports: preparedRun.ports,
+        }).prepareBackend({ rootPath: root });
+
+        expect(preparedRun.calls).toHaveLength(1);
+        const [validateCall] = preparedRun.calls;
+        expect(validateCall?.command).toBe(process.execPath);
+        expect(validateCall?.options.shell).toBe(false);
+        expect(validateCall?.options.cwd).toBe(root);
+        expect(validateCall?.args.slice(1)).toEqual([
+          "schema",
+          "validate",
+          "goulart-sdd",
+          "--json",
+        ]);
+        // Direct reconciliation only: backend preparation never executes
+        // backend initialization against the root.
+        expect(
+          preparedRun.calls.every((call) => !call.args.includes("init")),
+        ).toBe(true);
+
+        expect(preparation).toEqual({
+          rootPath: root,
+          schemaName: "goulart-sdd",
+          managedFiles: expectedBackendManagedFiles,
+          contextPreserved: true,
+        });
+
+        // The backend configuration exists with the managed schema selection.
+        const configPath = join(root, "openspec", "config.yaml");
+        expect(existsSync(configPath)).toBe(true);
+        expect(parseYaml(readFileSync(configPath, "utf8"))).toEqual({
+          schema: "goulart-sdd",
+        });
+
+        // The Goulart schema and its templates are installed byte-identically
+        // from the canonical core assets.
+        for (const assetPath of goulartSchemaAssetPaths) {
+          expect(existsSync(join(root, assetPath))).toBe(true);
+          expect(readFileSync(join(root, assetPath), "utf8")).toBe(
+            new TextDecoder().decode(canonicalMethodologyAssets[assetPath]),
+          );
+        }
+
+        // The required backend directories exist.
+        expect(
+          statSync(join(root, "openspec", "specs")).isDirectory(),
+        ).toBe(true);
+        expect(
+          statSync(join(root, "openspec", "changes", "archive")).isDirectory(),
+        ).toBe(true);
+
+        // 2. Invalid scope: NO_SCOPE is reported before any mutation or
+        //    backend execution.
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).prepareBackend({
+            rootPath: "   ",
+          }),
+        );
+        expect(invalidError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 3. Real integration with the installed backend binary: the real
+        //    `schema validate goulart-sdd --json` succeeds against the
+        //    freshly installed schema.
+        const realRoot = join(workRoot, "real-root");
+        mkdirSync(realRoot);
+        const realPreparation = await new OpenSpecEngine().prepareBackend({
+          rootPath: realRoot,
+        });
+        expect(realPreparation.schemaName).toBe("goulart-sdd");
+        expect(realPreparation.contextPreserved).toBe(true);
+        expect(
+          existsSync(
+            join(
+              realRoot,
+              "openspec",
+              "schemas",
+              "goulart-sdd",
+              "schema.yaml",
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(
+            join(
+              realRoot,
+              "openspec",
+              "schemas",
+              "goulart-sdd",
+              "templates",
+              "proposal.md",
+            ),
+          ),
+        ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "backendPreparationIsIdempotent",
+    async () => {
+      // TP-072: preparing twice without user changes produces byte-identical
+      // backend-owned files and an identical preparation result.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-idem-"));
+      try {
+        const root = join(workRoot, "idem-root");
+        mkdirSync(root);
+        const engine = new OpenSpecEngine();
+
+        const first = await engine.prepareBackend({ rootPath: root });
+        const afterFirst = snapshotBackendFiles(root);
+        const second = await engine.prepareBackend({ rootPath: root });
+        const afterSecond = snapshotBackendFiles(root);
+
+        expect(second).toEqual(first);
+        expect(afterSecond).toEqual(afterFirst);
+        // The snapshot really captured the managed files.
+        expect(Object.keys(afterFirst).sort()).toEqual(
+          expectedBackendManagedFiles,
+        );
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it("preservesUserBackendContext", async () => {
+    // TP-073: user-authored context and rules survive preparation while the
+    // schema selection is reconciled and the required assets are installed.
+    const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-pre-ctx-"));
+    try {
+      // 1. Existing backend-owned config with user-authored context and
+      //    rules and the canonical schema selection.
+      const root = join(workRoot, "ctx-root");
+      mkdirSync(join(root, "openspec"), { recursive: true });
+      writeFileSync(
+        join(root, "openspec", "config.yaml"),
+        [
+          "schema: goulart-sdd",
+          'context: "User-authored project context for preparation tests."',
+          "rules:",
+          "  specs:",
+          "    - Use SHALL or MUST for normative requirements.",
+          "  tasks:",
+          "    - Keep tasks small.",
+          "",
+        ].join("\n"),
+      );
+
+      const preparedRun = createScriptedBackendRunner({
+        stdout: schemaValidationReportPayload("goulart-sdd", root),
+      });
+      const preparation = await new OpenSpecEngine({
+        ports: preparedRun.ports,
+      }).prepareBackend({ rootPath: root });
+
+      expect(preparation.contextPreserved).toBe(true);
+      const reconciledContent = readFileSync(
+        join(root, "openspec", "config.yaml"),
+        "utf8",
+      );
+      const reconciled = parseYaml(reconciledContent) as Record<
+        string,
+        unknown
+      >;
+      // The managed schema selection is reconciled.
+      expect(reconciled["schema"]).toBe("goulart-sdd");
+      // User-authored context and rules are preserved semantically and in
+      // the serialized output; nothing is silently discarded.
+      expect(reconciled["context"]).toBe(
+        "User-authored project context for preparation tests.",
+      );
+      expect(reconciled["rules"]).toEqual({
+        specs: ["Use SHALL or MUST for normative requirements."],
+        tasks: ["Keep tasks small."],
+      });
+      expect(reconciledContent).toContain(
+        "User-authored project context for preparation tests.",
+      );
+      // The required assets are still installed alongside.
+      expect(
+        existsSync(
+          join(root, "openspec", "schemas", "goulart-sdd", "schema.yaml"),
+        ),
+      ).toBe(true);
+
+      // 2. Related (TP-073): a user-modified managed schema selection is a
+      //    managed-content conflict: preparation preserves the file and
+      //    reports the conflict instead of silently overwriting it
+      //    (safe-initialization "Modified backend assets preserved"; core
+      //    managed-file conflict policy).
+      const modifiedRoot = join(workRoot, "modified-schema-root");
+      mkdirSync(join(modifiedRoot, "openspec"), { recursive: true });
+      writeFileSync(
+        join(modifiedRoot, "openspec", "config.yaml"),
+        "schema: spec-driven\n",
+      );
+      const conflictError = await captureAsyncError(
+        new OpenSpecEngine({
+          ports: createScriptedBackendRunner({ stdout: "{}" }).ports,
+        }).prepareBackend({ rootPath: modifiedRoot }),
+      );
+
+      expect(conflictError).toMatchObject({
+        name: "BackendPreparationConflictError",
+        code: "BACKEND_PREPARATION_CONFLICT",
+      });
+      const conflictDetails = (
+        conflictError as {
+          details?: { conflicts?: Array<{ relativePath: string }> };
+        }
+      ).details;
+      expect(
+        conflictDetails?.conflicts?.map((conflict) => conflict.relativePath),
+      ).toEqual(["openspec/config.yaml"]);
+      // The user-modified config is preserved byte-identically.
+      expect(
+        readFileSync(join(modifiedRoot, "openspec", "config.yaml"), "utf8"),
+      ).toBe("schema: spec-driven\n");
+      // No preparation writes happened for the conflicting root.
+      expect(existsSync(join(modifiedRoot, "openspec", "schemas"))).toBe(false);
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preservesUserBackendOperations", async () => {
+    // TP-074: user-authored operations and other unmanaged backend config
+    // keys survive preparation.
+    const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-pre-ops-"));
+    try {
+      const root = join(workRoot, "ops-root");
+      mkdirSync(join(root, "openspec"), { recursive: true });
+      writeFileSync(
+        join(root, "openspec", "config.yaml"),
+        [
+          "schema: goulart-sdd",
+          "operations:",
+          "  apply:",
+          "    guidance:",
+          "      - Follow the task checklist in order.",
+          "  archive:",
+          "    guidance:",
+          "      - Run the archive preflight first.",
+          "store: docs-store",
+          "",
+        ].join("\n"),
+      );
+
+      const preparedRun = createScriptedBackendRunner({
+        stdout: schemaValidationReportPayload("goulart-sdd", root),
+      });
+      const preparation = await new OpenSpecEngine({
+        ports: preparedRun.ports,
+      }).prepareBackend({ rootPath: root });
+
+      expect(preparation.contextPreserved).toBe(true);
+      const reconciled = parseYaml(
+        readFileSync(join(root, "openspec", "config.yaml"), "utf8"),
+      ) as Record<string, unknown>;
+      expect(reconciled["schema"]).toBe("goulart-sdd");
+      // The user-authored operations block is preserved verbatim.
+      expect(reconciled["operations"]).toEqual({
+        apply: { guidance: ["Follow the task checklist in order."] },
+        archive: { guidance: ["Run the archive preflight first."] },
+      });
+      // Other unmanaged keys are preserved too.
+      expect(reconciled["store"]).toBe("docs-store");
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    "doesNotRemoveExistingBackendContent",
+    async () => {
+      // TP-075: preparation in a root that already contains OpenSpec content
+      // never executes backend initialization cleanup/migration and never
+      // removes existing content; modified managed assets are preserved
+      // under the content-hash conflict policy.
+      const workRoot = mkdtempSync(
+        join(tmpdir(), "goulart-engine-pre-legacy-"),
+      );
+      try {
+        // 1. Existing backend content: unmanaged config keys, an existing
+        //    change, an existing main spec, and a legacy config.yml.
+        const root = join(workRoot, "legacy-root");
+        mkdirSync(join(root, "openspec", "changes", "legacy-change"), {
+          recursive: true,
+        });
+        mkdirSync(join(root, "openspec", "specs", "legacy-capability"), {
+          recursive: true,
+        });
+        writeFileSync(
+          join(root, "openspec", "config.yaml"),
+          [
+            "schema: goulart-sdd",
+            'context: "Existing user context."',
+            "operations:",
+            "  archive:",
+            "    guidance:",
+            "      - Run the archive preflight first.",
+            "analytics: false",
+            "",
+          ].join("\n"),
+        );
+        writeFileSync(
+          join(root, "openspec", "changes", "legacy-change", "proposal.md"),
+          "# Legacy proposal\n",
+        );
+        writeFileSync(
+          join(root, "openspec", "specs", "legacy-capability", "spec.md"),
+          "## Purpose\n\nLegacy capability.\n",
+        );
+        writeFileSync(
+          join(root, "openspec", "config.yml"),
+          "schema: legacy\n",
+        );
+
+        const before = snapshotBackendFiles(root);
+        const preparedRun = createScriptedBackendRunner({
+          stdout: schemaValidationReportPayload("goulart-sdd", root),
+        });
+        const preparation = await new OpenSpecEngine({
+          ports: preparedRun.ports,
+        }).prepareBackend({ rootPath: root });
+
+        // The only backend command executed is the schema validation: no
+        // backend initialization/cleanup/migration ran against the root.
+        expect(preparedRun.calls).toHaveLength(1);
+        expect(preparedRun.calls[0]?.args.slice(1)).toEqual([
+          "schema",
+          "validate",
+          "goulart-sdd",
+          "--json",
+        ]);
+        expect(
+          preparedRun.calls.every((call) => !call.args.includes("init")),
+        ).toBe(true);
+
+        // Every pre-existing file survives byte-identically.
+        const after = snapshotBackendFiles(root);
+        for (const [path, content] of Object.entries(before)) {
+          expect(after[path]).toBe(content);
+        }
+        // The legacy config.yml (unmanaged) is untouched, the managed
+        // config.yaml keeps its unmanaged keys, and the new managed content
+        // was added alongside.
+        expect(after["openspec/config.yml"]).toBe("schema: legacy\n");
+        const reconciled = parseYaml(
+          after["openspec/config.yaml"] ?? "",
+        ) as Record<string, unknown>;
+        expect(reconciled["schema"]).toBe("goulart-sdd");
+        expect(reconciled["context"]).toBe("Existing user context.");
+        expect(reconciled["operations"]).toEqual({
+          archive: { guidance: ["Run the archive preflight first."] },
+        });
+        expect(reconciled["analytics"]).toBe(false);
+        expect(preparation.contextPreserved).toBe(true);
+        expect(
+          existsSync(
+            join(root, "openspec", "schemas", "goulart-sdd", "schema.yaml"),
+          ),
+        ).toBe(true);
+
+        // 2. A user-modified managed schema asset is preserved: the
+        //    content-hash conflict policy reports the conflict instead of
+        //    overwriting or removing it, and no other file is written.
+        const modifiedRoot = join(workRoot, "modified-asset-root");
+        mkdirSync(join(modifiedRoot, "openspec", "schemas", "goulart-sdd"), {
+          recursive: true,
+        });
+        writeFileSync(
+          join(modifiedRoot, "openspec", "config.yaml"),
+          "schema: goulart-sdd\n",
+        );
+        writeFileSync(
+          join(
+            modifiedRoot,
+            "openspec",
+            "schemas",
+            "goulart-sdd",
+            "schema.yaml",
+          ),
+          "# user-modified schema\n",
+        );
+        const modifiedBefore = snapshotBackendFiles(modifiedRoot);
+        const conflictError = await captureAsyncError(
+          new OpenSpecEngine({
+            ports: createScriptedBackendRunner({ stdout: "{}" }).ports,
+          }).prepareBackend({ rootPath: modifiedRoot }),
+        );
+
+        expect(conflictError).toMatchObject({
+          name: "BackendPreparationConflictError",
+          code: "BACKEND_PREPARATION_CONFLICT",
+        });
+        const conflictDetails = (
+          conflictError as {
+            details?: { conflicts?: Array<{ relativePath: string }> };
+          }
+        ).details;
+        expect(
+          conflictDetails?.conflicts?.map((conflict) => conflict.relativePath),
+        ).toContain("openspec/schemas/goulart-sdd/schema.yaml");
+        // Nothing was written: the whole root is byte-identically untouched.
+        expect(snapshotBackendFiles(modifiedRoot)).toEqual(modifiedBefore);
       } finally {
         rmSync(workRoot, { recursive: true, force: true });
       }

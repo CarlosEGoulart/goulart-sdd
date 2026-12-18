@@ -11,6 +11,7 @@ import {
   type ChangeStatus,
   type ChangeSummary,
   type GoulartConfig,
+  type ManagedFileStateProvider,
   type StoreSummary,
   type ValidationIssue,
   type ValidationResult,
@@ -25,6 +26,7 @@ import {
   buildInstructionsCommandArgs,
   buildListChangesCommandArgs,
   buildNewChangeCommandArgs,
+  buildSchemaValidateCommandArgs,
   buildStatusCommandArgs,
   buildStoreListCommandArgs,
   buildValidateCommandArgs,
@@ -49,11 +51,13 @@ import {
   normalizeChangeStatus,
   normalizeChangeSummaries,
   normalizeContextRootPayload,
+  normalizeSchemaValidationReport,
   normalizeStoreSummaries,
   normalizeValidationReportItem,
   type ArtifactGraphNode,
   type BackendStatusDiagnostic,
 } from "./backend/normalizers.js";
+import { reconcileBackendAssets } from "./backend/preparation.js";
 
 import {
   runBackendJson,
@@ -158,14 +162,14 @@ function composeArtifactReadiness(
  * resolution (Task 5.1), deterministic backend process execution
  * (`./backend/runner.js`, Task 5.2), the scope/context/store delegation
  * (Task 5.3), the change creation/list/status/instructions delegation
- * (Task 5.4), and the artifact validation composition (Task 5.5): each
- * delegated operation runs the corresponding real OpenSpec JSON command in
- * the resolved scope and normalizes the real backend output into the core
- * contract-version-1 payloads without inventing unavailable fields.
- * Backend preparation and archive delegation are implemented by the later
- * engine tasks (5.6–5.7); until then those operations report a structured
- * unavailable error instead of silently succeeding or falling back to any
- * other backend.
+ * (Task 5.4), the artifact validation composition (Task 5.5), and the direct
+ * non-destructive backend preparation (`./backend/preparation.js`, Task 5.6):
+ * each delegated operation runs the corresponding real OpenSpec JSON command
+ * in the resolved scope and normalizes the real backend output into the core
+ * contract-version-1 payloads without inventing unavailable fields. Archive
+ * delegation is implemented by the later engine task (5.7); until then that
+ * operation reports a structured unavailable error instead of silently
+ * succeeding or falling back to any other backend.
  */
 
 /** Stable error code for engine operations not yet implemented. */
@@ -224,6 +228,13 @@ export interface OpenSpecEngineOptions {
    * the exact launch contract hermetically.
    */
   readonly ports?: Partial<BackendRunPorts>;
+  /**
+   * Injected managed-file content-hash state provider for backend
+   * preparation conflict detection (Task 5.6); unspecified providers fall
+   * back to the filesystem provider rooted at the scope root. Filesystem
+   * timestamps never influence conflict detection.
+   */
+  readonly stateProvider?: ManagedFileStateProvider;
 }
 
 /**
@@ -240,11 +251,13 @@ export interface OpenSpecEngineOptions {
 export class OpenSpecEngine implements WorkflowEngine {
   private readonly backendOptions: ResolveBackendDependencyOptions;
   private readonly runPorts: Partial<BackendRunPorts>;
+  private readonly stateProvider: ManagedFileStateProvider | undefined;
   private resolvedBackend: ResolvedBackendDependency | undefined;
 
   constructor(options: OpenSpecEngineOptions = {}) {
     this.backendOptions = options.backend ?? {};
     this.runPorts = options.ports ?? {};
+    this.stateProvider = options.stateProvider;
   }
 
   /** Resolve and memoize the pinned backend dependency for this engine. */
@@ -424,8 +437,81 @@ export class OpenSpecEngine implements WorkflowEngine {
     });
   }
 
-  async prepareBackend(_scope: WorkflowScope): Promise<BackendPreparation> {
-    return this.unavailable("prepareBackend");
+  /**
+   * Create or reconcile the backend-owned assets by direct, non-destructive
+   * reconciliation (Task 5.6; TP-071 through TP-075), then verify the
+   * installed Goulart schema with the real `schema validate <schema> --json`
+   * command in the resolved scope.
+   *
+   * Fact (OpenSpec 1.13.0): `openspec init` against an existing root can run
+   * legacy cleanup/migration side effects, so preparation never executes it.
+   * Instead the engine reconciles `openspec/config.yaml` through the core
+   * backend-config policy (managed schema selection enforced; user-authored
+   * `context`, `rules`, `operations`, and every unmanaged key preserved),
+   * installs the canonical Goulart schema/templates from the core asset tree
+   * under the content-hash conflict policy (modified managed files are
+   * preserved and reported instead of overwritten silently), ensures the
+   * required backend directories, and never removes existing content.
+   * Repeated runs without user changes are byte-identical.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid; no
+   *   mutation and no backend execution occur for an invalid scope.
+   * @throws {BackendPreparationConflictError} when a user-modified managed
+   *   backend file must not be overwritten without explicit confirmation;
+   *   the root is left byte-identically untouched.
+   * @throws {BackendOperationError} when the schema validation command fails
+   *   or reports an invalid/unresolvable schema; structured backend
+   *   diagnostics are preserved.
+   * @throws {BackendTransportError} when the backend process cannot run.
+   */
+  async prepareBackend(scope: WorkflowScope): Promise<BackendPreparation> {
+    assertWorkflowScope(scope);
+
+    // 1. Direct, non-destructive reconciliation of the backend-owned tree
+    //    (config, schema, templates, required directories). Every
+    //    content-hash conflict is resolved before any write.
+    const reconciliation = await reconcileBackendAssets({
+      rootPath: scope.rootPath,
+      ...(this.stateProvider !== undefined
+        ? { stateProvider: this.stateProvider }
+        : {}),
+    });
+
+    // 2. Verify the installed schema with the real backend command. Fact
+    //    (OpenSpec 1.13.0 CLI registration): `schema validate` has no
+    //    `--store` selector, so the resolved store id is not forwarded.
+    const run = await this.runDelegatedJson(
+      buildSchemaValidateCommandArgs(reconciliation.schemaName),
+      scope.rootPath,
+    );
+    const report = normalizeSchemaValidationReport(run.json);
+    if (report === null) {
+      throw this.buildDelegatedFailure("prepareBackend", run, false, { scope });
+    }
+    if (!report.valid) {
+      const details =
+        report.issues.length > 0 ? `: ${report.issues.join("; ")}` : "";
+      throw new BackendOperationError(
+        `The OpenSpec backend command for "prepareBackend" failed: the Goulart schema "${reconciliation.schemaName}" did not validate after preparation${details}. The reconciled backend assets could not be verified; inspect the installed schema and templates.`,
+        {
+          operation: "prepareBackend",
+          args: run.args,
+          cwd: run.cwd,
+          exitCode: run.exitCode,
+          reason:
+            run.exitCode !== 0 ? "backend-failure" : "unexpected-payload",
+        },
+      );
+    }
+
+    // 3. Contract-version-1 BackendPreparation: only reachable when the
+    //    reconciliation preserved all user-authored backend configuration.
+    return {
+      rootPath: scope.rootPath,
+      schemaName: reconciliation.schemaName,
+      managedFiles: [...reconciliation.managedFiles],
+      contextPreserved: reconciliation.contextPreserved,
+    };
   }
 
   /**

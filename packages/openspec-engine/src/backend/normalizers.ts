@@ -726,3 +726,61 @@ export function buildRepoPlanningHome(rootPath: string): PlanningHome {
     changesDir: join(rootPath, "openspec", "changes"),
   };
 }
+
+/**
+ * Normalized `schema validate <name> --json` outcome for backend preparation
+ * verification (Task 5.6).
+ */
+export interface SchemaValidationReport {
+  /** The backend's own validity verdict. */
+  readonly valid: boolean;
+  /**
+   * Human-readable failure facts preserved from the report: the backend's
+   * `error` message when present, plus every `issues[].level/message/path`
+   * entry. Empty for a valid report without issues.
+   */
+  readonly issues: readonly string[];
+}
+
+/**
+ * Normalize the real `schema validate <name> --json` payload (OpenSpec
+ * 1.13.0): `{ name, path, valid, issues }` for a located schema,
+ * `{ valid: false, error, available }` when the schema is not found, or
+ * `{ valid: false, error }` on internal failure. The experimental notice is
+ * emitted on stderr, so stdout is pure JSON. Payloads that are not a schema
+ * validation report (no boolean `valid` field) normalize to `null` so the
+ * caller can preserve them as an operation failure.
+ */
+export function normalizeSchemaValidationReport(
+  payload: unknown,
+): SchemaValidationReport | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const valid = payload["valid"];
+  if (typeof valid !== "boolean") {
+    return null;
+  }
+
+  const issues: string[] = [];
+  const error = optionalString(payload["error"]);
+  if (error !== undefined) {
+    issues.push(error);
+  }
+  const rawIssues = payload["issues"];
+  if (Array.isArray(rawIssues)) {
+    for (const entry of rawIssues) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const message = optionalString(entry["message"]) ?? "unknown issue";
+      const level = optionalString(entry["level"]);
+      const location = optionalString(entry["path"]);
+      const prefix = level === undefined ? "" : `${level}: `;
+      const suffix = location === undefined ? "" : ` (${location})`;
+      issues.push(`${prefix}${message}${suffix}`);
+    }
+  }
+
+  return Object.freeze({ valid, issues: Object.freeze(issues) });
+}

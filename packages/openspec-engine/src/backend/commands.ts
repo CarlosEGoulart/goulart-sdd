@@ -107,3 +107,18 @@ export function buildValidateCommandArgs(
     storeId,
   );
 }
+
+/**
+ * Argument array for `openspec schema validate <name> --json`, the schema
+ * structure/templates validation command used to verify backend preparation
+ * (Task 5.6). Fact (OpenSpec 1.13.0 CLI registration): `schema validate`
+ * accepts only `--json` and `--verbose`, and it resolves schemas from the
+ * working directory's project location, so it never receives a `--store`
+ * selector. The experimental notice is emitted on stderr; stdout carries the
+ * JSON report.
+ */
+export function buildSchemaValidateCommandArgs(
+  schemaName: string,
+): readonly string[] {
+  return ["schema", "validate", schemaName, "--json"];
+}
