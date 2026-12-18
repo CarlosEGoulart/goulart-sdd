@@ -1,13 +1,27 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import {
   DEFAULT_WORKFLOW_ENGINE,
   loadGoulartConfig,
 } from "@goulart-sdd/core";
 import { OPENCODE_ADAPTER_VERSION } from "@goulart-sdd/opencode-adapter";
+import {
+  BACKEND_CONFIG_MANAGED_PATH,
+  REQUIRED_BACKEND_DIRECTORIES,
+  canonicalGoulartSchemaAssets,
+} from "@goulart-sdd/openspec-engine";
 import { runCli } from "../src/index.js";
 import type { InitOrchestrator, InitTarget } from "../src/init.js";
 import type {
@@ -36,16 +50,23 @@ import type {
  * configuration seam; Task 7.7 owns the interactive init flow, the
  * `--agent opencode` no-prompt path, the authoritative
  * `.goulart/config.yaml` creation, and re-init config preservation.
- * Adapter installation and backend preparation composition belong to
- * Task 7.8 behind the injectable orchestration seam. The tests exercise
- * the real CLI runner in-process with injected output capture, an
- * injected current directory, a scripted agent prompter, a scripted
- * re-init confirmation prompter, and a recording orchestrator, so they
- * assert observable behavior — target resolution, git-repository
- * validation, agent presentation/detection/rejection, selected-agent
- * propagation, authoritative config creation, and re-init preservation —
- * without spawning a process, installing runtime files, or calling
- * process.exit.
+ *
+ * Task 7.8 owns the composed init: backend preparation delegated to the
+ * selected workflow engine (goulart-init "init prepares the selected
+ * backend", TP-033/TP-034) and the self-contained OpenCode runtime
+ * (goulart-init "init installs a self-contained agent runtime", TP-035).
+ * Those composition tests run the real default orchestration against
+ * temporary git repositories with the real installed backend dependency,
+ * exactly as the engine integration tests do.
+ *
+ * The tests exercise the real CLI runner in-process with injected output
+ * capture, an injected current directory, a scripted agent prompter, a
+ * scripted re-init confirmation prompter, and a recording orchestrator,
+ * so they assert observable behavior — target resolution,
+ * git-repository validation, agent presentation/detection/rejection,
+ * selected-agent propagation, authoritative config creation, re-init
+ * preservation, backend preparation, and runtime self-containment —
+ * without calling process.exit.
  */
 
 /**
@@ -75,6 +96,46 @@ async function createGitRepository(): Promise<string> {
   const dir = await createFixtureDirectory();
   execFileSync("git", ["init", "--quiet", dir], { stdio: "pipe" });
   return dir;
+}
+
+/**
+ * Sorted POSIX-relative paths of every file under `root`, skipping the
+ * `.git` directory. Used to assert the exact installed runtime surface.
+ */
+async function listTreeFiles(root: string): Promise<string[]> {
+  const collected: string[] = [];
+  async function walk(directory: string, prefix: string): Promise<void> {
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === ".git") {
+        continue;
+      }
+      const relativePath =
+        prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await walk(join(directory, entry.name), relativePath);
+      } else if (entry.isFile()) {
+        collected.push(relativePath);
+      }
+    }
+  }
+  await walk(root, "");
+  return collected.sort();
+}
+
+/**
+ * Deterministic snapshot of every file under `root` (skipping `.git`) as a
+ * path -> UTF-8 content map. Used to prove byte-identical clean re-init
+ * (safe-initialization "Clean re-init").
+ */
+async function snapshotRepositoryTree(
+  root: string,
+): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const relativePath of await listTreeFiles(root)) {
+    files[relativePath] = await readFile(join(root, relativePath), "utf8");
+  }
+  return files;
 }
 
 /**
@@ -607,4 +668,275 @@ describe("goulart init interactive selection, authoritative config, and re-init 
       readFile(join(repository, ".goulart", "config.yaml"), "utf8"),
     ).rejects.toThrow();
   });
+});
+
+/**
+ * Task 7.8 — the composed init: backend preparation delegated to the
+ * selected workflow engine and the self-contained OpenCode runtime.
+ *
+ * Primary coverage: TP-033 (goulart-init "init prepares the selected
+ * backend" / "OpenSpec backend prepared"). Related coverage: TP-034
+ * ("Backend preparation preserves user context") and TP-035 (goulart-init
+ * "init installs a self-contained agent runtime" / "No upstream adapter
+ * dependency").
+ *
+ * These composition tests run the real default orchestration — the
+ * authoritative config step (Task 7.7), the adapter installation, and the
+ * engine-delegated backend preparation — against temporary git
+ * repositories with the real installed backend dependency, mirroring the
+ * engine integration tests. The backend paths asserted here come from the
+ * engine package's public contract, never from CLI-side literals.
+ */
+describe("goulart init composition: backend preparation and self-contained runtime (task 7.8)", () => {
+  it(
+    "preparesBackendAssets",
+    async () => {
+      // goulart-init "OpenSpec backend prepared" (TP-033): a completed
+      // `goulart init --agent opencode` delegates backend preparation to
+      // the selected workflow engine: the backend configuration, the
+      // Goulart schema, and its templates are present, the required
+      // backend directories exist, and the workflow bridge can resolve
+      // the prepared backend. A clean re-init reconciles
+      // byte-identically without prompts (safe-initialization "Clean
+      // re-init").
+      const repository = await createGitRepository();
+      const firstConfirmation = new ScriptedInitConfirmationPrompter(false);
+
+      const run = await runInit(["init", "--agent", "opencode"], {
+        cwd: repository,
+        confirmationPrompter: firstConfirmation,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      // A fresh installation never asks for a re-init confirmation.
+      expect(firstConfirmation.requests).toHaveLength(0);
+
+      // The backend configuration exists with the managed schema selection.
+      const backendConfigPath = join(repository, BACKEND_CONFIG_MANAGED_PATH);
+      expect(parseYaml(await readFile(backendConfigPath, "utf8"))).toEqual({
+        schema: "goulart-sdd",
+      });
+
+      // The canonical Goulart schema and templates are installed
+      // byte-identically from the core-owned asset tree.
+      const schemaAssets = canonicalGoulartSchemaAssets();
+      const decoder = new TextDecoder();
+      expect(schemaAssets.schemaName).toBe("goulart-sdd");
+      for (const expectation of schemaAssets.expectations) {
+        const expectedContent =
+          typeof expectation.expectedContent === "string"
+            ? expectation.expectedContent
+            : decoder.decode(expectation.expectedContent);
+        expect(
+          decoder.decode(
+            await readFile(join(repository, expectation.relativePath)),
+          ),
+          `backend asset ${expectation.relativePath} is not canonical`,
+        ).toBe(expectedContent);
+      }
+
+      // The required backend directories exist.
+      for (const directory of REQUIRED_BACKEND_DIRECTORIES) {
+        expect(
+          (await stat(join(repository, directory))).isDirectory(),
+          `required backend directory ${directory} is missing`,
+        ).toBe(true);
+      }
+
+      // The workflow bridge can resolve the prepared backend: the
+      // contract-version-1 `prepare` operation delegates to the
+      // configured engine and returns the BackendPreparation payload.
+      const bridge = await runInit([
+        "workflow",
+        "prepare",
+        "--dir",
+        repository,
+      ]);
+      expect(bridge.exitCode).toBe(0);
+      expect(bridge.stderr).toBe("");
+      expect(JSON.parse(bridge.stdout)).toMatchObject({
+        contractVersion: 1,
+        operation: "prepare",
+        ok: true,
+        data: {
+          rootPath: repository,
+          schemaName: "goulart-sdd",
+          contextPreserved: true,
+        },
+      });
+
+      // A clean re-init reconciles byte-identically without prompts.
+      const stateBefore = await snapshotRepositoryTree(repository);
+      const reinitConfirmation = new ScriptedInitConfirmationPrompter(false);
+      const reinit = await runInit(["init", "--agent", "opencode"], {
+        cwd: repository,
+        confirmationPrompter: reinitConfirmation,
+      });
+      expect(reinit.exitCode).toBe(0);
+      expect(reinit.stderr).toBe("");
+      expect(reinitConfirmation.requests).toHaveLength(0);
+      expect(await snapshotRepositoryTree(repository)).toEqual(stateBefore);
+    },
+    30_000,
+  );
+
+  it(
+    "preservesUserBackendConfiguration",
+    async () => {
+      // goulart-init "Backend preparation preserves user context" (TP-034):
+      // when backend-owned configuration already contains user-authored
+      // context, rules, operations, or other unmanaged configuration, the
+      // composed init preserves those values while reconciling the required
+      // schema and assets. Related conflict policy: a user-modified managed
+      // backend value is preserved and reported as one actionable error
+      // instead of being overwritten silently (safe-initialization "User
+      // backend context preserved" and "Modified backend assets
+      // preserved").
+      const repository = await createGitRepository();
+      await mkdir(join(repository, "openspec"), { recursive: true });
+      await writeFile(
+        join(repository, BACKEND_CONFIG_MANAGED_PATH),
+        [
+          "schema: goulart-sdd",
+          'context: "User-authored project context for init tests."',
+          "rules:",
+          "  specs:",
+          "    - Use SHALL or MUST for normative requirements.",
+          "operations:",
+          "  apply:",
+          "    guidance:",
+          "      - Follow the task checklist in order.",
+          "store: docs-store",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const run = await runInit(["init", "--agent", "opencode"], {
+        cwd: repository,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+
+      const reconciled = parseYaml(
+        await readFile(join(repository, BACKEND_CONFIG_MANAGED_PATH), "utf8"),
+      ) as Record<string, unknown>;
+      // The managed schema selection is enforced.
+      expect(reconciled["schema"]).toBe("goulart-sdd");
+      // User-authored configuration is preserved semantically.
+      expect(reconciled["context"]).toBe(
+        "User-authored project context for init tests.",
+      );
+      expect(reconciled["rules"]).toEqual({
+        specs: ["Use SHALL or MUST for normative requirements."],
+      });
+      expect(reconciled["operations"]).toEqual({
+        apply: { guidance: ["Follow the task checklist in order."] },
+      });
+      expect(reconciled["store"]).toBe("docs-store");
+      // The required schema and template assets are installed alongside.
+      for (const relativePath of canonicalGoulartSchemaAssets().relativePaths) {
+        await expect(readFile(join(repository, relativePath))).resolves
+          .toBeDefined();
+      }
+
+      // Related: a user-modified managed backend value is a conflict —
+      // the composed init preserves the file and fails with one actionable
+      // error instead of overwriting it silently.
+      const conflictRepository = await createGitRepository();
+      await mkdir(join(conflictRepository, "openspec"), { recursive: true });
+      const modifiedBackendConfig = "schema: spec-driven\n";
+      await writeFile(
+        join(conflictRepository, BACKEND_CONFIG_MANAGED_PATH),
+        modifiedBackendConfig,
+        "utf8",
+      );
+
+      const conflictRun = await runInit(["init", "--agent", "opencode"], {
+        cwd: conflictRepository,
+      });
+
+      expect(conflictRun.exitCode).toBe(1);
+      expect(conflictRun.stderr).toMatch(/^error:/);
+      expect(conflictRun.stderr).toContain("preserved");
+      expect(conflictRun.stderr).toContain(BACKEND_CONFIG_MANAGED_PATH);
+      expect(conflictRun.stderr).not.toMatch(/\n\s+at\s+/);
+      // The user-modified backend configuration is preserved
+      // byte-identically.
+      expect(
+        await readFile(join(conflictRepository, BACKEND_CONFIG_MANAGED_PATH), "utf8"),
+      ).toBe(modifiedBackendConfig);
+      // No backend schema assets were written for the conflicting root.
+      await expect(
+        stat(join(conflictRepository, "openspec", "schemas")),
+      ).rejects.toThrow();
+    },
+    30_000,
+  );
+
+  it(
+    "runtimeHasNoUpstreamDependency",
+    async () => {
+      // goulart-init "No upstream adapter dependency" (TP-035): an
+      // initialized OpenCode target contains only the Goulart runtime —
+      // the five canonical commands and the five canonical skills — with
+      // no upstream `openspec-*` skill or `opsx-*` command installed or
+      // referenced. The archive stage routes through the version-pinned
+      // Goulart workflow bridge instead of the upstream archive skill.
+      const repository = await createGitRepository();
+
+      const run = await runInit(["init", "--agent", "opencode"], {
+        cwd: repository,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+
+      const commandsDirectory = join(repository, ".opencode", "commands");
+      const skillsDirectory = join(repository, ".opencode", "skills");
+
+      // Only Goulart assets are installed: no upstream skill directory
+      // and no upstream command file exists anywhere in the runtime.
+      expect((await readdir(commandsDirectory)).sort()).toEqual([
+        "goulart-apply.md",
+        "goulart-archive.md",
+        "goulart-plan.md",
+        "goulart-review.md",
+        "goulart-verify.md",
+      ]);
+      expect((await readdir(skillsDirectory)).sort()).toEqual([
+        "goulart-apply",
+        "goulart-archive",
+        "goulart-plan",
+        "goulart-review",
+        "goulart-verify",
+      ]);
+
+      // No installed instruction references an upstream asset path or
+      // invokes the backend directly.
+      for (const directory of [commandsDirectory, skillsDirectory]) {
+        for (const relativePath of await listTreeFiles(directory)) {
+          const content = await readFile(join(directory, relativePath), "utf8");
+          expect(content).not.toContain(".opencode/skills/openspec-");
+          expect(content).not.toContain(".opencode/commands/opsx-");
+          expect(content).not.toMatch(/\bopenspec[ \t]+\S/);
+        }
+      }
+
+      // The archive route is the engine-backed bridge, not the upstream
+      // archive skill.
+      const archiveSkill = await readFile(
+        join(skillsDirectory, "goulart-archive", "SKILL.md"),
+        "utf8",
+      );
+      expect(archiveSkill).toContain("npx --yes goulart-sdd@");
+      expect(archiveSkill).toContain("workflow archive");
+      expect(archiveSkill).not.toContain(
+        ".opencode/skills/openspec-archive-change",
+      );
+    },
+    30_000,
+  );
 });

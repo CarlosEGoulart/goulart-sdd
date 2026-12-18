@@ -30,10 +30,11 @@ import { INIT_COMMAND_DESCRIPTION } from "./metadata.js";
  * The initialization steps live behind the injectable orchestration seam:
  * the command validates the target once and delegates the validated target
  * and selected agent to the orchestrator. The default orchestration
- * (`init-orchestration.ts`) creates the authoritative `.goulart/config.yaml`
- * under the core safe re-init policy (Task 7.7); Task 7.8 extends it with
- * adapter installation and backend preparation. The CLI keeps no backend or
- * adapter policy: this module references no concrete workflow backend and
+ * (`init-orchestration.ts`) composes the complete runtime: the authoritative
+ * `.goulart/config.yaml` under the core safe re-init policy (Task 7.7), the
+ * self-contained OpenCode runtime via the adapter installer, and the
+ * engine-delegated backend preparation (Task 7.8). The CLI keeps no backend
+ * or adapter policy: this module references no concrete workflow backend and
  * installs no adapter or backend files.
  */
 

@@ -38,8 +38,8 @@ import {
  * formatted in `errors.ts`; the `workflow` command group is composed in
  * `workflow-bridge.ts`; the `init` command is composed in `init.ts` and its
  * initialization steps run through the orchestration seam (the default
- * orchestration is `init-orchestration.ts`, completed by the later init
- * tasks).
+ * orchestration is `init-orchestration.ts`: authoritative configuration,
+ * adapter installation, and engine-delegated backend preparation).
  */
 
 export interface CliRunDeps {
@@ -63,8 +63,9 @@ export interface CliRunDeps {
   /**
    * Orchestration seam for the `goulart init` initialization steps.
    * Unspecified orchestrators fall back to the default orchestration
-   * (authoritative configuration under the core safe re-init policy);
-   * tests substitute a recording orchestrator through this seam.
+   * (authoritative configuration, adapter installation, and
+   * engine-delegated backend preparation); tests substitute a recording
+   * orchestrator through this seam.
    */
   readonly initOrchestrator?: InitOrchestrator;
   /**
