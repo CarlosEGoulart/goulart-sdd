@@ -2,6 +2,7 @@ import { statSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import {
+  resolveAgentFlag,
   selectCodingAgent,
   type AgentPrompter,
 } from "./agent-selection.js";
@@ -20,17 +21,20 @@ import { INIT_COMMAND_DESCRIPTION } from "./metadata.js";
  * OpenCode is auto-detected from a `.opencode/` directory when present, no
  * default is suggested when no agent is detected, and an agent without an
  * installed adapter is rejected with one actionable stderr error and a
- * non-zero exit code. The selected agent is propagated to the
- * configuration seam as the `agent` value of the initialization target.
+ * non-zero exit code. Task 7.7 adds the `--agent <id>` no-prompt path: the
+ * flag resolves the agent from the supported-agent catalog without any
+ * presentation or prompt, enforcing the same functional-agent contract.
+ * The selected agent is propagated to the configuration seam as the
+ * `agent` value of the initialization target.
  *
- * The remaining initialization steps live behind the injectable
- * orchestration seam: the command validates the target once and delegates
- * the validated target and selected agent to the orchestrator. Tasks
- * 7.7–7.8 complete the steps (authoritative configuration, adapter
- * installation, backend preparation) by extending the default
- * orchestration. The CLI keeps no backend or adapter policy: this module
- * references no concrete workflow backend and installs no adapter or
- * backend files.
+ * The initialization steps live behind the injectable orchestration seam:
+ * the command validates the target once and delegates the validated target
+ * and selected agent to the orchestrator. The default orchestration
+ * (`init-orchestration.ts`) creates the authoritative `.goulart/config.yaml`
+ * under the core safe re-init policy (Task 7.7); Task 7.8 extends it with
+ * adapter installation and backend preparation. The CLI keeps no backend or
+ * adapter policy: this module references no concrete workflow backend and
+ * installs no adapter or backend files.
  */
 
 /** The validated initialization target of one `goulart init` invocation. */
@@ -39,8 +43,7 @@ export interface InitTarget {
   readonly rootPath: string;
   /**
    * Identifier of the selected coding agent, propagated to the
-   * configuration seam that writes the authoritative `.goulart/config.yaml`
-   * (Task 7.7).
+   * configuration seam that writes the authoritative `.goulart/config.yaml`.
    */
   readonly agent: string;
 }
@@ -55,19 +58,6 @@ export interface InitOrchestrator {
   /** Runs the initialization steps against the validated target. */
   run(target: InitTarget): Promise<void>;
 }
-
-/**
- * The default orchestration of this build: target validation and
- * coding-agent selection are complete at the command surface and the
- * selected agent arrives here through the target. Tasks 7.7–7.8 replace
- * this deferred no-op with the authoritative configuration, adapter
- * installation, and backend-preparation steps.
- */
-export const deferredInitOrchestrator: InitOrchestrator = {
-  async run(): Promise<void> {
-    // No initialization step beyond agent selection is composed yet.
-  },
-};
 
 /** The output, target, and failure-reporting ports of one init invocation. */
 export interface InitCommandDeps {
@@ -88,17 +78,18 @@ export interface InitCommandDeps {
 /** Parsed option values of one `goulart init` invocation. */
 interface InitCommandOptions {
   readonly dir?: string;
+  readonly agent?: string;
 }
 
 /**
  * Builds the `init` command under `parent`: target selection between the
  * current directory and the explicit `--dir`, git repository validation for
- * both targets, coding-agent selection (presentation, auto-detection, and
- * unimplemented-agent rejection) through the injectable prompter, and
- * delegation of the initialization steps to the orchestration seam with the
- * selected agent. The command is created through Commander's command
- * factory so inherited program settings (output configuration and the exit
- * override) propagate to it.
+ * both targets, coding-agent selection — interactive through the injectable
+ * prompter, or the `--agent <id>` no-prompt path resolved from the
+ * supported-agent catalog — and delegation of the initialization steps to
+ * the orchestration seam with the selected agent. The command is created
+ * through Commander's command factory so inherited program settings (output
+ * configuration and the exit override) propagate to it.
  */
 export function buildInitCommand(
   parent: Command,
@@ -110,6 +101,10 @@ export function buildInitCommand(
     .option(
       "--dir <path>",
       "initialize the git repository at this directory instead of the current directory",
+    )
+    .option(
+      "--agent <id>",
+      "initialize with this coding agent and skip the selection prompt",
     );
 
   command.action(async (...actionArgs: readonly unknown[]) => {
@@ -130,16 +125,21 @@ export function buildInitCommand(
     }
 
     // Coding-agent selection runs after target validation and before the
-    // initialization steps: the supported-agent catalog is presented, an
-    // existing `.opencode/` configuration suggests OpenCode as the default,
-    // and an agent without an installed adapter is rejected with one
-    // actionable error. No initialization step runs for a rejected or
-    // cancelled selection.
-    const selection = await selectCodingAgent({
-      rootPath: target,
-      prompter: deps.prompter,
-      stdout: deps.stdout,
-    });
+    // initialization steps. The `--agent <id>` flag resolves the selection
+    // without any prompt (goulart-init "Agent specified via flag"); without
+    // the flag the interactive flow presents the supported-agent catalog,
+    // an existing `.opencode/` configuration suggests OpenCode as the
+    // default, and an agent without an installed adapter is rejected with
+    // one actionable error. No initialization step runs for a rejected or
+    // cancelled selection on either path.
+    const selection =
+      options.agent === undefined
+        ? await selectCodingAgent({
+            rootPath: target,
+            prompter: deps.prompter,
+            stdout: deps.stdout,
+          })
+        : resolveAgentFlag(options.agent);
     if (selection.kind !== "selected") {
       deps.stderr(formatPlainCliError(selection.message));
       deps.markFailed();

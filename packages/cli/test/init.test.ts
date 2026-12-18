@@ -1,36 +1,81 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_WORKFLOW_ENGINE,
+  loadGoulartConfig,
+} from "@goulart-sdd/core";
+import { OPENCODE_ADAPTER_VERSION } from "@goulart-sdd/opencode-adapter";
 import { runCli } from "../src/index.js";
 import type { InitOrchestrator, InitTarget } from "../src/init.js";
 import type {
   AgentPrompter,
   AgentPromptOptions,
 } from "../src/agent-selection.js";
+import type {
+  InitConfirmationPrompter,
+  InitConfirmationRequest,
+} from "../src/init-orchestration.js";
 
 /**
- * `goulart init` target selection, validation, and coding-agent selection
- * contract (goulart-init "init command scaffolds the complete Goulart
- * runtime", TP-026 through TP-028; coding-agent-selection "Agent selection
- * presents supported options", "Auto-detect existing agent configuration",
- * and "Selected agent is recorded", TP-021 through TP-025).
+ * `goulart init` target selection, validation, coding-agent selection,
+ * interactive initialization, authoritative configuration, and re-init
+ * config preservation contract (goulart-init "init command scaffolds the
+ * complete Goulart runtime", TP-026 through TP-028; "init is interactive
+ * by default" and "init creates project configuration", TP-029 through
+ * TP-032; coding-agent-selection "Agent selection presents supported
+ * options", "Auto-detect existing agent configuration", and "Selected
+ * agent is recorded", TP-021 through TP-025).
  *
  * Task 7.5 owns target selection (current directory vs explicit `--dir`)
  * and git repository validation; Task 7.6 owns supported-agent
  * presentation, unimplemented-agent rejection, OpenCode auto-detection,
  * the no-default fallback, and propagation of the selected agent to the
- * configuration seam that Task 7.7 completes into the authoritative
- * `.goulart/config.yaml` write. The initialization steps themselves run
- * behind the injectable orchestration seam that later init tasks complete.
- * The tests exercise the real CLI runner in-process with injected output
- * capture, an injected current directory, a scripted agent prompter, and a
- * recording orchestrator, so they assert observable behavior — target
- * resolution, git-repository validation, agent presentation/detection/
- * rejection, selected-agent propagation, and step delegation — without
- * spawning a process, installing runtime files, or calling process.exit.
+ * configuration seam; Task 7.7 owns the interactive init flow, the
+ * `--agent opencode` no-prompt path, the authoritative
+ * `.goulart/config.yaml` creation, and re-init config preservation.
+ * Adapter installation and backend preparation composition belong to
+ * Task 7.8 behind the injectable orchestration seam. The tests exercise
+ * the real CLI runner in-process with injected output capture, an
+ * injected current directory, a scripted agent prompter, a scripted
+ * re-init confirmation prompter, and a recording orchestrator, so they
+ * assert observable behavior — target resolution, git-repository
+ * validation, agent presentation/detection/rejection, selected-agent
+ * propagation, authoritative config creation, and re-init preservation —
+ * without spawning a process, installing runtime files, or calling
+ * process.exit.
  */
+
+/**
+ * Shared fixture roots for every init test: each temporary directory is
+ * removed after its test, so fixtures never leak between tests.
+ */
+const fixtureRoots: string[] = [];
+
+afterEach(async () => {
+  const roots = fixtureRoots.splice(0, fixtureRoots.length);
+  await Promise.all(
+    roots.map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
+
+async function createFixtureDirectory(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "goulart-init-"));
+  fixtureRoots.push(dir);
+  return dir;
+}
+
+/**
+ * A real `git init` fixture keeps the positive-target evidence honest:
+ * repository detection runs against a genuine repository layout.
+ */
+async function createGitRepository(): Promise<string> {
+  const dir = await createFixtureDirectory();
+  execFileSync("git", ["init", "--quiet", dir], { stdio: "pipe" });
+  return dir;
+}
 
 /**
  * Recording substitution for the init orchestration seam: it captures every
@@ -68,6 +113,30 @@ class ScriptedAgentPrompter implements AgentPrompter {
   }
 }
 
+/**
+ * Scripted substitution for the injectable re-init confirmation port: it
+ * records every confirmation request the init orchestration offers and
+ * returns the scripted decision, so the tests observe the re-init
+ * preservation policy without a TTY or the real `prompts` interactive UI.
+ * The default decision is decline, so a test that forgets to script a
+ * confirmation can never silently authorize an overwrite.
+ */
+class ScriptedInitConfirmationPrompter implements InitConfirmationPrompter {
+  /** Every confirmation request the orchestration offered, in order. */
+  readonly requests: InitConfirmationRequest[] = [];
+
+  private readonly confirmed: boolean;
+
+  constructor(confirmed: boolean) {
+    this.confirmed = confirmed;
+  }
+
+  async confirm(request: InitConfirmationRequest): Promise<boolean> {
+    this.requests.push(request);
+    return this.confirmed;
+  }
+}
+
 const CURRENT_NODE = process.versions.node;
 
 interface CapturedInitRun {
@@ -80,6 +149,7 @@ interface InitRunDeps {
   readonly cwd?: string;
   readonly orchestrator?: RecordingInitOrchestrator;
   readonly prompter?: ScriptedAgentPrompter;
+  readonly confirmationPrompter?: ScriptedInitConfirmationPrompter;
 }
 
 async function runInit(
@@ -100,6 +170,10 @@ async function runInit(
     // every run injects a deterministic scripted prompter; tests never
     // reach the real `prompts` interactive UI or the process stdin.
     initPrompter: deps.prompter ?? new ScriptedAgentPrompter(),
+    // The re-init confirmation port is scripted the same way; the default
+    // decline keeps an unscripted overwrite impossible.
+    initConfirmationPrompter:
+      deps.confirmationPrompter ?? new ScriptedInitConfirmationPrompter(false),
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -111,31 +185,6 @@ async function runInit(
 }
 
 describe("goulart init target selection and validation", () => {
-  const fixtureRoots: string[] = [];
-
-  afterEach(async () => {
-    const roots = fixtureRoots.splice(0, fixtureRoots.length);
-    await Promise.all(
-      roots.map((root) => rm(root, { recursive: true, force: true })),
-    );
-  });
-
-  async function createFixtureDirectory(): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), "goulart-init-"));
-    fixtureRoots.push(dir);
-    return dir;
-  }
-
-  /**
-   * A real `git init` fixture keeps the positive-target evidence honest:
-   * repository detection runs against a genuine repository layout.
-   */
-  async function createGitRepository(): Promise<string> {
-    const dir = await createFixtureDirectory();
-    execFileSync("git", ["init", "--quiet", dir], { stdio: "pipe" });
-    return dir;
-  }
-
   it("initializesCurrentDirectory", async () => {
     // goulart-init "Initialize in current directory": running `goulart init`
     // inside a git repository selects the current directory as the
@@ -380,5 +429,182 @@ describe("goulart init target selection and validation", () => {
       expect(orchestrator.targets[0]?.agent).toBe("opencode");
       expect(orchestrator.targets[0]?.rootPath).toBe(resolve(repository));
     });
+  });
+});
+
+describe("goulart init interactive selection, authoritative config, and re-init preservation", () => {
+  it("presentsInteractiveAgentSelection", async () => {
+    // goulart-init "init is interactive by default" / "Interactive
+    // selection" (TP-029): `goulart init` without an agent flag presents
+    // the selection prompt listing the supported coding agents and
+    // completes initialization with the authoritative config of the
+    // selected agent.
+    const repository = await createGitRepository();
+    const prompter = new ScriptedAgentPrompter("opencode");
+    const confirmation = new ScriptedInitConfirmationPrompter(false);
+
+    const run = await runInit(["init"], {
+      cwd: repository,
+      prompter,
+      confirmationPrompter: confirmation,
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr).toBe("");
+    // The interactive selection prompt was presented exactly once with the
+    // full supported-agent catalog available for the choice.
+    expect(prompter.presented).toHaveLength(1);
+    expect(
+      prompter.presented[0]?.agents.map((agent) => agent.id),
+    ).toContain("opencode");
+    // A fresh installation never asks for a re-init confirmation.
+    expect(confirmation.requests).toHaveLength(0);
+    // Initialization completed with the authoritative config of the
+    // interactively selected agent.
+    const configPath = join(repository, ".goulart", "config.yaml");
+    expect(await readFile(configPath, "utf8")).toContain("agent: opencode");
+    const config = loadGoulartConfig(repository);
+    expect(config.agent).toBe("opencode");
+    expect(config.workflowEngine).toBe(DEFAULT_WORKFLOW_ENGINE);
+  });
+
+  it("agentFlagSkipsPrompt", async () => {
+    // goulart-init "Agent specified via flag" (TP-030): `goulart init
+    // --agent opencode` skips the selection prompt and completes the
+    // initialization with the OpenCode adapter selection recorded.
+    const repository = await createGitRepository();
+    const prompter = new ScriptedAgentPrompter("opencode");
+
+    const run = await runInit(["init", "--agent", "opencode"], {
+      cwd: repository,
+      prompter,
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr).toBe("");
+    // The selection prompt was never presented on the flag path.
+    expect(prompter.presented).toHaveLength(0);
+    // The flag-selected agent is what the authoritative config records.
+    const config = loadGoulartConfig(repository);
+    expect(config.agent).toBe("opencode");
+    expect(config.workflowEngine).toBe(DEFAULT_WORKFLOW_ENGINE);
+  });
+
+  it("createsAuthoritativeConfig", async () => {
+    // goulart-init "Config file created" / project-state "Valid config
+    // structure" (TP-031): a completed init creates `.goulart/config.yaml`
+    // as plain human-readable YAML containing non-empty `schema`, `agent`,
+    // `adapterVersion`, and `workflowEngine` identifiers.
+    const repository = await createGitRepository();
+
+    const run = await runInit(["init", "--agent", "opencode"], {
+      cwd: repository,
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr).toBe("");
+
+    const configPath = join(repository, ".goulart", "config.yaml");
+    const raw = await readFile(configPath, "utf8");
+    // Plain YAML a developer can read and edit by hand.
+    expect(raw).toContain("schema:");
+    expect(raw).toContain("agent:");
+    expect(raw).toContain("adapterVersion:");
+    expect(raw).toContain("workflowEngine:");
+
+    // The core authoritative loader validates the required-field contract:
+    // all four identifiers are present and non-empty.
+    const config = loadGoulartConfig(repository);
+    expect(config.schema).toBe("goulart-sdd");
+    expect(config.agent).toBe("opencode");
+    expect(config.adapterVersion).toBe(OPENCODE_ADAPTER_VERSION);
+    expect(config.workflowEngine).toBe(DEFAULT_WORKFLOW_ENGINE);
+  });
+
+  it("reinitPreservesConfigUntilConfirmed", async () => {
+    // goulart-init "Config file preserved on re-init" / safe-initialization
+    // "Modified config preserved" (TP-032): re-running init in an
+    // already-initialized repository detects the existing configuration and
+    // prompts for confirmation before overwriting. Without confirmation the
+    // modified config is preserved unchanged; with confirmation the
+    // authoritative config is rewritten.
+    const repository = await createGitRepository();
+
+    const first = await runInit(["init", "--agent", "opencode"], {
+      cwd: repository,
+    });
+    expect(first.exitCode).toBe(0);
+    expect(first.stderr).toBe("");
+
+    const configPath = join(repository, ".goulart", "config.yaml");
+    const original = await readFile(configPath, "utf8");
+    // The developer hand-edits the human-readable config.
+    const edited = `${original}# hand-edited by the developer\n`;
+    await writeFile(configPath, edited, "utf8");
+
+    // Re-init without confirmation: the modified config is preserved.
+    const declined = new ScriptedInitConfirmationPrompter(false);
+    const declinedRun = await runInit(["init", "--agent", "opencode"], {
+      cwd: repository,
+      confirmationPrompter: declined,
+    });
+    // The existing installation was detected and confirmation was requested
+    // before any overwrite, showing the current config content.
+    expect(declined.requests).toHaveLength(1);
+    expect(declined.requests[0]?.reasons).toContain("modified-managed-files");
+    expect(declined.requests[0]?.currentConfigContent).toBe(edited);
+    expect(declinedRun.stdout).toContain("already installed");
+    expect(declinedRun.stdout).toContain("# hand-edited by the developer");
+    // The invocation reports the preserved outcome as an actionable error.
+    expect(declinedRun.exitCode).toBe(1);
+    expect(declinedRun.stderr).toMatch(/^error:/);
+    expect(declinedRun.stderr).toContain("preserved");
+    expect(declinedRun.stderr).not.toMatch(/\n\s+at\s+/);
+    // The modified config was NOT overwritten.
+    expect(await readFile(configPath, "utf8")).toBe(edited);
+
+    // Re-init with confirmation: the authoritative config is rewritten and
+    // the hand-edit is replaced by the canonical content.
+    const confirmed = new ScriptedInitConfirmationPrompter(true);
+    const confirmedRun = await runInit(["init", "--agent", "opencode"], {
+      cwd: repository,
+      confirmationPrompter: confirmed,
+    });
+    expect(confirmedRun.exitCode).toBe(0);
+    expect(confirmedRun.stderr).toBe("");
+    expect(confirmed.requests).toHaveLength(1);
+    const rewritten = await readFile(configPath, "utf8");
+    expect(rewritten).toBe(original);
+    const config = loadGoulartConfig(repository);
+    expect(config.agent).toBe("opencode");
+    expect(config.adapterVersion).toBe(OPENCODE_ADAPTER_VERSION);
+    expect(config.workflowEngine).toBe(DEFAULT_WORKFLOW_ENGINE);
+  });
+
+  it("agentFlagRejectsUnimplementedAgent", async () => {
+    // Related to TP-030: the no-prompt `--agent` path enforces the same
+    // functional-agent contract as the interactive selection — an agent
+    // without an installed adapter is rejected with one actionable error,
+    // the prompt is still skipped, and no config is created.
+    const repository = await createGitRepository();
+    const prompter = new ScriptedAgentPrompter("opencode");
+
+    const run = await runInit(["init", "--agent", "cursor"], {
+      cwd: repository,
+      prompter,
+    });
+
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toMatch(/^error:/);
+    expect(run.stderr).toContain("cursor");
+    expect(run.stderr).toContain("not yet supported");
+    expect(run.stderr).toContain("goulart --help");
+    expect(run.stderr).not.toMatch(/\n\s+at\s+/);
+    // The prompt was still skipped on the flag path.
+    expect(prompter.presented).toHaveLength(0);
+    // A rejected agent never reaches the configuration step.
+    await expect(
+      readFile(join(repository, ".goulart", "config.yaml"), "utf8"),
+    ).rejects.toThrow();
   });
 });

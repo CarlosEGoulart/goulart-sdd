@@ -61,6 +61,8 @@ export interface AgentPrompter {
  *   the configuration seam;
  * - `unimplemented` — an agent without an installed adapter was chosen;
  *   `message` is the actionable rejection explanation;
+ * - `unsupported` — an identifier outside the supported catalog was
+ *   chosen; `message` is the actionable rejection explanation;
  * - `cancelled` — the selection was cancelled; `message` explains that
  *   initialization did not run.
  */
@@ -68,6 +70,11 @@ export type AgentSelectionResult =
   | { readonly kind: "selected"; readonly agentId: string }
   | {
       readonly kind: "unimplemented";
+      readonly agentId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "unsupported";
       readonly agentId: string;
       readonly message: string;
     }
@@ -169,6 +176,60 @@ export const promptsAgentPrompter: AgentPrompter = {
   },
 };
 
+/** The actionable rejection message for an agent without an installed adapter. */
+function describeUnimplementedAgent(agentId: string): string {
+  const functionalLabels = listFunctionalCodingAgents()
+    .map((functional) => functional.label)
+    .join(", ");
+  return `the coding agent "${agentId}" is not yet supported: only agents with an installed adapter are functional, and this release provides ${functionalLabels}. Select a functional agent to continue.`;
+}
+
+/** The actionable rejection message for an identifier outside the catalog. */
+function describeUnknownAgent(agentId: string): string {
+  const supportedLabels = CODING_AGENTS.map((agent) => agent.label).join(", ");
+  const functionalLabels = listFunctionalCodingAgents()
+    .map((functional) => functional.label)
+    .join(", ");
+  return `the coding agent "${agentId}" is not a supported coding agent. Supported coding agents: ${supportedLabels}. Only agents with an installed adapter are functional, and this release provides ${functionalLabels}. Re-run goulart init --agent <id> with a functional agent, or omit --agent to choose interactively.`;
+}
+
+/**
+ * Resolves one selected agent identifier against the catalog into a
+ * functional selection, an actionable unimplemented-agent rejection, or an
+ * actionable unknown-agent rejection. Shared by the interactive selection
+ * and the no-prompt `--agent` flag path so both enforce the identical
+ * functional-agent contract.
+ */
+function resolveSelectedAgent(selectedId: string): AgentSelectionResult {
+  const agent = findCodingAgent(selectedId);
+  if (agent === undefined) {
+    return {
+      kind: "unsupported",
+      agentId: selectedId,
+      message: describeUnknownAgent(selectedId),
+    };
+  }
+  if (agent.status !== "functional") {
+    return {
+      kind: "unimplemented",
+      agentId: selectedId,
+      message: describeUnimplementedAgent(selectedId),
+    };
+  }
+  return { kind: "selected", agentId: agent.id };
+}
+
+/**
+ * Resolves the no-prompt `--agent <id>` selection path (goulart-init "Agent
+ * specified via flag"): the agent is resolved from the supported-agent
+ * catalog without any presentation or prompt. Unknown identifiers and
+ * agents without an installed adapter are rejected with the same actionable
+ * contract as the interactive selection.
+ */
+export function resolveAgentFlag(agentId: string): AgentSelectionResult {
+  return resolveSelectedAgent(agentId);
+}
+
 /**
  * Runs the coding-agent selection flow for one validated init target:
  * detects existing agent configuration, presents the supported-agent
@@ -197,17 +258,5 @@ export async function selectCodingAgent(
     };
   }
 
-  const agent = findCodingAgent(selectedId);
-  if (agent === undefined || agent.status !== "functional") {
-    const functionalLabels = listFunctionalCodingAgents()
-      .map((functional) => functional.label)
-      .join(", ");
-    return {
-      kind: "unimplemented",
-      agentId: selectedId,
-      message: `the coding agent "${selectedId}" is not yet supported: only agents with an installed adapter are functional, and this release provides ${functionalLabels}. Select a functional agent to continue.`,
-    };
-  }
-
-  return { kind: "selected", agentId: agent.id };
+  return resolveSelectedAgent(selectedId);
 }

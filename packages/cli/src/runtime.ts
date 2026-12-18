@@ -7,9 +7,13 @@ import {
 import { formatCliError } from "./errors.js";
 import {
   buildInitCommand,
-  deferredInitOrchestrator,
   type InitOrchestrator,
 } from "./init.js";
+import {
+  createInitOrchestrator,
+  promptsInitConfirmationPrompter,
+  type InitConfirmationPrompter,
+} from "./init-orchestration.js";
 import {
   CLI_COMMANDS,
   CLI_DESCRIPTION,
@@ -33,7 +37,9 @@ import {
  * Command metadata lives in `metadata.ts`; usage errors are centrally
  * formatted in `errors.ts`; the `workflow` command group is composed in
  * `workflow-bridge.ts`; the `init` command is composed in `init.ts` and its
- * initialization steps are completed by the later init tasks.
+ * initialization steps run through the orchestration seam (the default
+ * orchestration is `init-orchestration.ts`, completed by the later init
+ * tasks).
  */
 
 export interface CliRunDeps {
@@ -56,8 +62,9 @@ export interface CliRunDeps {
   readonly cwd?: string;
   /**
    * Orchestration seam for the `goulart init` initialization steps.
-   * Unspecified orchestrators fall back to the deferred default; tests
-   * substitute a recording orchestrator through this seam.
+   * Unspecified orchestrators fall back to the default orchestration
+   * (authoritative configuration under the core safe re-init policy);
+   * tests substitute a recording orchestrator through this seam.
    */
   readonly initOrchestrator?: InitOrchestrator;
   /**
@@ -66,6 +73,14 @@ export interface CliRunDeps {
    * selection; tests substitute a scripted prompter through this seam.
    */
   readonly initPrompter?: AgentPrompter;
+  /**
+   * Injectable re-init confirmation port used by the `goulart init`
+   * orchestration when an existing installation requires confirmation
+   * before overwriting. Unspecified prompters fall back to the default
+   * `prompts`-backed confirmation; tests substitute a scripted prompter
+   * through this seam.
+   */
+  readonly initConfirmationPrompter?: InitConfirmationPrompter;
 }
 
 export interface CliRunResult {
@@ -168,7 +183,13 @@ export function createCliProgram(
           outcome.exitCode = 1;
         },
         cwd: deps.cwd ?? process.cwd(),
-        orchestrator: deps.initOrchestrator ?? deferredInitOrchestrator,
+        orchestrator:
+          deps.initOrchestrator ??
+          createInitOrchestrator({
+            stdout,
+            confirmationPrompter:
+              deps.initConfirmationPrompter ?? promptsInitConfirmationPrompter,
+          }),
         prompter: deps.initPrompter ?? promptsAgentPrompter,
       });
       continue;
