@@ -156,6 +156,42 @@ export function installTarballIntoIsolatedPrefix(
   return prefix;
 }
 
+/**
+ * Installs the packed tarball as a local (non-global) package into an
+ * isolated npm prefix and returns the prefix path. The installed package
+ * lands at `<prefix>/node_modules/goulart-sdd`.
+ */
+export function installTarballIntoLocalPrefix(
+  workRoot: string,
+  tarballPath: string,
+): string {
+  const prefix = join(workRoot, "prefix");
+  execFileSync(
+    "npm",
+    [
+      "install",
+      "--prefix",
+      prefix,
+      tarballPath,
+      "--omit=dev",
+      "--no-audit",
+      "--no-fund",
+      "--ignore-scripts",
+    ],
+    {
+      cwd: workRoot,
+      encoding: "utf8",
+      stdio: "pipe",
+    },
+  );
+  return prefix;
+}
+
+/** Installed package directory inside a local prefix installation. */
+export function localPrefixPackageDir(prefix: string): string {
+  return join(prefix, "node_modules", "goulart-sdd");
+}
+
 /** Bin directory populated by a global prefix installation. */
 export function globalPrefixBinDir(prefix: string): string {
   return join(prefix, "bin");
