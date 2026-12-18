@@ -1,0 +1,155 @@
+import { statSync, type Stats } from "node:fs";
+import { resolve } from "node:path";
+import { Command } from "commander";
+import { formatPlainCliError } from "./errors.js";
+import { isGitRepository } from "./git-repository.js";
+import { INIT_COMMAND_DESCRIPTION } from "./metadata.js";
+
+/**
+ * The `goulart init` command surface.
+ *
+ * Task 7.5 implements target selection and git repository validation: the
+ * initialization target is the explicit `--dir` directory or the process
+ * current working directory, and both must resolve to an existing directory
+ * inside a git repository. A rejected target produces one actionable stderr
+ * error through the centralized CLI error formatting and a non-zero exit
+ * code, with no initialization step running.
+ *
+ * The initialization steps themselves live behind an injectable
+ * orchestration seam: the command validates the target once and delegates
+ * the validated target to the orchestrator. Tasks 7.6–7.8 complete the
+ * steps (agent selection, authoritative configuration, adapter installation,
+ * backend preparation) by extending the default orchestration. The CLI keeps
+ * no backend or adapter policy: this module references no concrete workflow
+ * backend and installs no adapter or backend files.
+ */
+
+/** The validated initialization target of one `goulart init` invocation. */
+export interface InitTarget {
+  /** Absolute path of the selected git repository directory. */
+  readonly rootPath: string;
+}
+
+/**
+ * Injectable orchestration seam for the `goulart init` initialization
+ * steps. The command hands the validated target to the orchestrator and the
+ * steps run there. Tests substitute a recording orchestrator through this
+ * seam to observe target propagation without running later steps.
+ */
+export interface InitOrchestrator {
+  /** Runs the initialization steps against the validated target. */
+  run(target: InitTarget): Promise<void>;
+}
+
+/**
+ * The default orchestration of this build: target validation is complete
+ * and no initialization step is composed yet. Tasks 7.6–7.8 replace this
+ * deferred no-op with the agent-selection, configuration, adapter, and
+ * backend-preparation steps.
+ */
+export const deferredInitOrchestrator: InitOrchestrator = {
+  async run(): Promise<void> {
+    // No initialization step is composed in this build yet.
+  },
+};
+
+/** The output, target, and failure-reporting ports of one init invocation. */
+export interface InitCommandDeps {
+  /** stdout writer. */
+  readonly stdout: (chunk: string) => void;
+  /** stderr writer; actionable errors are printed here. */
+  readonly stderr: (chunk: string) => void;
+  /** Reports that the current invocation failed and must exit non-zero. */
+  readonly markFailed: () => void;
+  /** Current working directory used as the default initialization target. */
+  readonly cwd: string;
+  /** Orchestration seam for the initialization steps. */
+  readonly orchestrator: InitOrchestrator;
+}
+
+/** Parsed option values of one `goulart init` invocation. */
+interface InitCommandOptions {
+  readonly dir?: string;
+}
+
+/**
+ * Builds the `init` command under `parent`: target selection between the
+ * current directory and the explicit `--dir`, git repository validation for
+ * both targets, and delegation of the initialization steps to the
+ * orchestration seam. The command is created through Commander's command
+ * factory so inherited program settings (output configuration and the exit
+ * override) propagate to it.
+ */
+export function buildInitCommand(
+  parent: Command,
+  deps: InitCommandDeps,
+): Command {
+  const command = parent
+    .command("init")
+    .description(INIT_COMMAND_DESCRIPTION)
+    .option(
+      "--dir <path>",
+      "initialize the git repository at this directory instead of the current directory",
+    );
+
+  command.action(async (...actionArgs: readonly unknown[]) => {
+    const invokedCommand = actionArgs[actionArgs.length - 1] as Command;
+    const options = invokedCommand.opts() as InitCommandOptions;
+
+    // Target selection: the explicit --dir directory wins; otherwise the
+    // current working directory is the target. Both resolve to absolute
+    // paths before validation, and the current directory is never consulted
+    // as a fallback once --dir is explicit.
+    const target = resolve(options.dir ?? deps.cwd);
+
+    const rejection = validateInitTarget(target);
+    if (rejection !== null) {
+      deps.stderr(formatPlainCliError(rejection));
+      deps.markFailed();
+      return;
+    }
+
+    try {
+      // The validated target is handed to the orchestration seam exactly
+      // once; the initialization steps run there.
+      await deps.orchestrator.run({ rootPath: target });
+    } catch (error) {
+      // Initialization step failures are reported as one actionable error
+      // without leaking stack frames; later tasks' steps report through
+      // this same seam.
+      deps.stderr(formatPlainCliError(describeInitFailure(error, target)));
+      deps.markFailed();
+    }
+  });
+
+  return command;
+}
+
+/**
+ * Validates one initialization target: it must be an existing directory
+ * inside a git repository. Returns the actionable rejection message, or
+ * `null` when the target is valid.
+ */
+function validateInitTarget(target: string): string | null {
+  let stats: Stats;
+  try {
+    stats = statSync(target);
+  } catch {
+    return `the initialization target "${target}" does not exist. Pass an existing directory with --dir <path> or run goulart init from the repository directory.`;
+  }
+  if (!stats.isDirectory()) {
+    return `the initialization target "${target}" is not a directory. Pass a directory with --dir <path> or run goulart init from the repository directory.`;
+  }
+  if (!isGitRepository(target)) {
+    return `"${target}" is not inside a git repository. goulart init requires a git repository: run "git init" in the target directory, or choose a directory inside an existing git repository.`;
+  }
+  return null;
+}
+
+/** Describes one failed initialization step as an actionable message. */
+function describeInitFailure(error: unknown, target: string): string {
+  if (error instanceof Error && error.message !== "") {
+    return `initialization of "${target}" failed: ${error.message}`;
+  }
+  return `initialization of "${target}" failed unexpectedly.`;
+}

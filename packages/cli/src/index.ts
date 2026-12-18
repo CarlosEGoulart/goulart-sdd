@@ -14,6 +14,7 @@ export const compositionRoot = {
 
 export { runCli } from "./runtime.js";
 export type { CliRunDeps, CliRunResult } from "./runtime.js";
+export type { InitOrchestrator, InitTarget } from "./init.js";
 
 /**
  * Detects direct execution of this module (the bundled `dist/cli.js`

@@ -2,6 +2,11 @@ import { Command, CommanderError } from "commander";
 import type { WorkflowEngine } from "@goulart-sdd/core";
 import { formatCliError } from "./errors.js";
 import {
+  buildInitCommand,
+  deferredInitOrchestrator,
+  type InitOrchestrator,
+} from "./init.js";
+import {
   CLI_COMMANDS,
   CLI_DESCRIPTION,
   CLI_NAME,
@@ -23,8 +28,8 @@ import {
  * package entrypoint wires the returned exit code to the real process.
  * Command metadata lives in `metadata.ts`; usage errors are centrally
  * formatted in `errors.ts`; the `workflow` command group is composed in
- * `workflow-bridge.ts`; the `init` command implementation is introduced by
- * the later init tasks.
+ * `workflow-bridge.ts`; the `init` command is composed in `init.ts` and its
+ * initialization steps are completed by the later init tasks.
  */
 
 export interface CliRunDeps {
@@ -40,6 +45,17 @@ export interface CliRunDeps {
    * substitute a backend-neutral mock through this seam.
    */
   readonly workflowEngine?: WorkflowEngine;
+  /**
+   * Current working directory used as the default `init` target when no
+   * `--dir` is given; defaults to process.cwd().
+   */
+  readonly cwd?: string;
+  /**
+   * Orchestration seam for the `goulart init` initialization steps.
+   * Unspecified orchestrators fall back to the deferred default; tests
+   * substitute a recording orchestrator through this seam.
+   */
+  readonly initOrchestrator?: InitOrchestrator;
 }
 
 export interface CliRunResult {
@@ -96,8 +112,9 @@ function isNodeVersionSupported(version: string): boolean {
 /**
  * Builds the Commander program for the public command surface from the
  * centralized command metadata. The `workflow` group is composed from the
- * single bridge operation table; every other advertised command remains a
- * registered surface entry until its implementation task lands.
+ * single bridge operation table and `init` from the init command surface;
+ * every other advertised command remains a registered surface entry until
+ * its implementation task lands.
  */
 export function createCliProgram(
   deps: CliRunDeps,
@@ -130,6 +147,18 @@ export function createCliProgram(
         markFailed: () => {
           outcome.exitCode = 1;
         },
+      });
+      continue;
+    }
+    if (command.name === "init") {
+      buildInitCommand(program, {
+        stdout,
+        stderr,
+        markFailed: () => {
+          outcome.exitCode = 1;
+        },
+        cwd: deps.cwd ?? process.cwd(),
+        orchestrator: deps.initOrchestrator ?? deferredInitOrchestrator,
       });
       continue;
     }

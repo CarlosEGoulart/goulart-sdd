@@ -27,11 +27,15 @@ export interface CommandMetadata {
 export const WORKFLOW_COMMAND_DESCRIPTION =
   "Execute machine-oriented Goulart workflow operations";
 
+/** Description of the interactive `init` command. */
+export const INIT_COMMAND_DESCRIPTION =
+  "Initialize the Goulart SDD runtime in a project";
+
 /** Public command surface advertised by `goulart --help`. */
 export const CLI_COMMANDS: readonly CommandMetadata[] = [
   {
     name: "init",
-    description: "Initialize the Goulart SDD runtime in a project",
+    description: INIT_COMMAND_DESCRIPTION,
   },
   {
     name: "workflow",
