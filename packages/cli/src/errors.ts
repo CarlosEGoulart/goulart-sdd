@@ -22,7 +22,7 @@ const INFORMATIONAL_ERROR_CODES: readonly string[] = [
 ];
 
 /** Actionable recovery hint appended to every formatted CLI error. */
-const USAGE_HINT = `Run '${CLI_NAME} --help' for usage.`;
+export const USAGE_HINT = `Run '${CLI_NAME} --help' for usage.`;
 
 /** One centrally formatted CLI error report. */
 export interface CliErrorReport {
@@ -30,6 +30,16 @@ export interface CliErrorReport {
   readonly exitCode: number;
   /** Actionable stderr message, newline-terminated. */
   readonly message: string;
+}
+
+/**
+ * Formats one plain (non-Commander) actionable CLI error message with the
+ * same shape as a formatted Commander report: an `error:` line followed by
+ * the usage hint. Used by command surfaces that report domain failures
+ * outside Commander parsing.
+ */
+export function formatPlainCliError(message: string): string {
+  return `error: ${message}\n${USAGE_HINT}\n`;
 }
 
 /**

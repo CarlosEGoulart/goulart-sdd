@@ -33,7 +33,7 @@ function isCliEntrypoint(): boolean {
 }
 
 if (isCliEntrypoint()) {
-  const result = runCli(process.argv.slice(2));
+  const result = await runCli(process.argv.slice(2));
   if (result.exitCode !== 0) {
     process.exitCode = result.exitCode;
   }

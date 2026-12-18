@@ -23,6 +23,10 @@ export interface CommandMetadata {
   readonly description: string;
 }
 
+/** Description of the machine-oriented `workflow` command group. */
+export const WORKFLOW_COMMAND_DESCRIPTION =
+  "Execute machine-oriented Goulart workflow operations";
+
 /** Public command surface advertised by `goulart --help`. */
 export const CLI_COMMANDS: readonly CommandMetadata[] = [
   {
@@ -31,7 +35,7 @@ export const CLI_COMMANDS: readonly CommandMetadata[] = [
   },
   {
     name: "workflow",
-    description: "Execute machine-oriented Goulart workflow operations",
+    description: WORKFLOW_COMMAND_DESCRIPTION,
   },
 ];
 

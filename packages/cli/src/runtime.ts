@@ -1,4 +1,5 @@
 import { Command, CommanderError } from "commander";
+import type { WorkflowEngine } from "@goulart-sdd/core";
 import { formatCliError } from "./errors.js";
 import {
   CLI_COMMANDS,
@@ -8,17 +9,22 @@ import {
   SUPPORTED_NODE_RANGE,
   readPackageVersion,
 } from "./metadata.js";
+import {
+  buildWorkflowCommand,
+  createWorkflowService,
+} from "./workflow-bridge.js";
 
 /**
  * Public CLI runtime for the published `goulart` binary.
  *
- * The runner is dependency-injected (Node.js runtime version, stdout, and
- * stderr) and returns an exit code instead of calling process.exit, so the
- * command surface is testable in-process. The package entrypoint wires the
- * returned exit code to the real process. Command metadata lives in
- * `metadata.ts`; usage errors are centrally formatted in `errors.ts`; the
- * `init` and `workflow` command implementations are introduced by later
- * workflow/init tasks.
+ * The runner is dependency-injected (Node.js runtime version, stdout,
+ * stderr, and the workflow engine) and returns an exit code instead of
+ * calling process.exit, so the command surface is testable in-process. The
+ * package entrypoint wires the returned exit code to the real process.
+ * Command metadata lives in `metadata.ts`; usage errors are centrally
+ * formatted in `errors.ts`; the `workflow` command group is composed in
+ * `workflow-bridge.ts`; the `init` command implementation is introduced by
+ * the later init tasks.
  */
 
 export interface CliRunDeps {
@@ -28,10 +34,25 @@ export interface CliRunDeps {
   readonly stdout?: (chunk: string) => void;
   /** stderr writer; defaults to process.stderr.write. */
   readonly stderr?: (chunk: string) => void;
+  /**
+   * Workflow engine used by `goulart workflow` operations. Unspecified
+   * engines fall back to the default engine composed by the bridge; tests
+   * substitute a backend-neutral mock through this seam.
+   */
+  readonly workflowEngine?: WorkflowEngine;
 }
 
 export interface CliRunResult {
   readonly exitCode: number;
+}
+
+/**
+ * Mutable exit-state carrier shared by the program and its command actions.
+ * Commander actions cannot return process exit codes, so failing actions
+ * report through this carrier and the runner reads it after parsing.
+ */
+export interface CliExitOutcome {
+  exitCode: number;
 }
 
 function parseVersionComponents(
@@ -74,9 +95,14 @@ function isNodeVersionSupported(version: string): boolean {
 
 /**
  * Builds the Commander program for the public command surface from the
- * centralized command metadata.
+ * centralized command metadata. The `workflow` group is composed from the
+ * single bridge operation table; every other advertised command remains a
+ * registered surface entry until its implementation task lands.
  */
-export function createCliProgram(deps: CliRunDeps): Command {
+export function createCliProgram(
+  deps: CliRunDeps,
+  outcome: CliExitOutcome,
+): Command {
   const stdout = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk));
   const stderr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk));
 
@@ -96,6 +122,17 @@ export function createCliProgram(deps: CliRunDeps): Command {
     .exitOverride();
 
   for (const command of CLI_COMMANDS) {
+    if (command.name === "workflow") {
+      buildWorkflowCommand(program, {
+        service: createWorkflowService(deps.workflowEngine),
+        stdout,
+        stderr,
+        markFailed: () => {
+          outcome.exitCode = 1;
+        },
+      });
+      continue;
+    }
     program.command(command.name).description(command.description);
   }
 
@@ -113,12 +150,14 @@ function availableCommandNames(program: Command): readonly string[] {
 /**
  * Runs the CLI against user-supplied arguments and returns the exit code.
  * The Node.js compatibility guard rejects unsupported runtimes before any
- * initialization or workflow operation is parsed or performed.
+ * initialization or workflow operation is parsed or performed. The runner
+ * awaits asynchronous command actions (workflow operations delegate to the
+ * core service through promises) and reports the outcome of the invocation.
  */
-export function runCli(
+export async function runCli(
   argv: readonly string[],
   deps: CliRunDeps = {},
-): CliRunResult {
+): Promise<CliRunResult> {
   const stderr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk));
   const nodeVersion = deps.nodeVersion ?? process.versions.node;
 
@@ -129,10 +168,11 @@ export function runCli(
     return { exitCode: 1 };
   }
 
-  const program = createCliProgram(deps);
+  const outcome: CliExitOutcome = { exitCode: 0 };
+  const program = createCliProgram(deps, outcome);
   try {
-    program.parse([...argv], { from: "user" });
-    return { exitCode: 0 };
+    await program.parseAsync([...argv], { from: "user" });
+    return { exitCode: outcome.exitCode };
   } catch (error) {
     if (error instanceof CommanderError) {
       const report = formatCliError(error, availableCommandNames(program));

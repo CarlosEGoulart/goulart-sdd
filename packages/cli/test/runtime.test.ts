@@ -20,10 +20,15 @@ interface CapturedRun {
   readonly stderr: string;
 }
 
-function runCaptured(argv: readonly string[], nodeVersion: string): CapturedRun {
+async function runCaptured(
+  argv: readonly string[],
+  nodeVersion: string,
+): Promise<CapturedRun> {
   let stdout = "";
   let stderr = "";
-  const exitCode = runCli(argv, {
+  // Awaited so the helper stays valid whether the runner resolves
+  // synchronously or asynchronously.
+  const { exitCode } = await runCli(argv, {
     nodeVersion,
     stdout: (chunk) => {
       stdout += chunk;
@@ -31,7 +36,7 @@ function runCaptured(argv: readonly string[], nodeVersion: string): CapturedRun 
     stderr: (chunk) => {
       stderr += chunk;
     },
-  }).exitCode;
+  });
   return { exitCode, stdout, stderr };
 }
 
@@ -85,37 +90,37 @@ function readCliManifestVersion(): string {
 }
 
 describe("goulart CLI runtime", () => {
-  it("supportsSupportedNodeRuntime", () => {
+  it("supportsSupportedNodeRuntime", async () => {
     // The minimum supported runtime boundary is accepted and command
     // execution proceeds.
-    const boundary = runCaptured(["--help"], "20.19.0");
+    const boundary = await runCaptured(["--help"], "20.19.0");
     expect(boundary.exitCode).toBe(0);
     expect(boundary.stderr).toBe("");
     expect(boundary.stdout).toContain("init");
 
     // Newer runtimes are accepted as well.
-    const newer = runCaptured(["--help"], "24.22.2");
+    const newer = await runCaptured(["--help"], "24.22.2");
     expect(newer.exitCode).toBe(0);
     expect(newer.stderr).toBe("");
   });
 
-  it("rejectsUnsupportedNodeRuntime", () => {
+  it("rejectsUnsupportedNodeRuntime", async () => {
     // A runtime just below the minimum is rejected before any command
     // surface runs: actionable error on stderr, exit code 1, no stdout.
-    const justBelow = runCaptured(["--help"], "20.18.2");
+    const justBelow = await runCaptured(["--help"], "20.18.2");
     expect(justBelow.exitCode).toBe(1);
     expect(justBelow.stderr).toContain(">=20.19.0");
     expect(justBelow.stdout).toBe("");
 
     // The guard also rejects workflow/init operations on old runtimes.
-    const older = runCaptured(["init"], "18.20.4");
+    const older = await runCaptured(["init"], "18.20.4");
     expect(older.exitCode).toBe(1);
     expect(older.stderr).toContain(">=20.19.0");
     expect(older.stdout).toBe("");
   });
 
-  it("helpShowsInitAndWorkflow", () => {
-    const help = runCaptured(["--help"], CURRENT_NODE);
+  it("helpShowsInitAndWorkflow", async () => {
+    const help = await runCaptured(["--help"], CURRENT_NODE);
     expect(help.exitCode).toBe(0);
 
     for (const command of ["init", "workflow"]) {
@@ -132,17 +137,17 @@ describe("goulart CLI runtime", () => {
     }
   });
 
-  it("versionPrintsPackageVersion", () => {
-    const version = runCaptured(["--version"], CURRENT_NODE);
+  it("versionPrintsPackageVersion", async () => {
+    const version = await runCaptured(["--version"], CURRENT_NODE);
     expect(version.exitCode).toBe(0);
     expect(version.stdout.trim()).toBe(readCliManifestVersion());
   });
 
-  it("unknownCommandExitsWithActionableError", () => {
+  it("unknownCommandExitsWithActionableError", async () => {
     // cli-contract "Unknown subcommand": an unknown subcommand prints an
     // error listing the available commands to stderr and exits with code 1.
     // The error stays actionable and never leaks internal stack frames.
-    const run = runCaptured(["unknown-cmd"], CURRENT_NODE);
+    const run = await runCaptured(["unknown-cmd"], CURRENT_NODE);
     expect(run.exitCode).toBe(1);
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain("unknown command");
