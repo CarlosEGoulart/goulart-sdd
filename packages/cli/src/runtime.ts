@@ -1,4 +1,5 @@
 import { Command, CommanderError } from "commander";
+import { formatCliError } from "./errors.js";
 import {
   CLI_COMMANDS,
   CLI_DESCRIPTION,
@@ -15,8 +16,9 @@ import {
  * stderr) and returns an exit code instead of calling process.exit, so the
  * command surface is testable in-process. The package entrypoint wires the
  * returned exit code to the real process. Command metadata lives in
- * `metadata.ts`; the `init` and `workflow` command implementations are
- * introduced by later workflow/init tasks.
+ * `metadata.ts`; usage errors are centrally formatted in `errors.ts`; the
+ * `init` and `workflow` command implementations are introduced by later
+ * workflow/init tasks.
  */
 
 export interface CliRunDeps {
@@ -85,6 +87,11 @@ export function createCliProgram(deps: CliRunDeps): Command {
     .configureOutput({
       writeOut: (text) => stdout(text),
       writeErr: (text) => stderr(text),
+      // Raw Commander error text is suppressed; the runner reports one
+      // centrally formatted, actionable error on stderr instead. Help output
+      // (including help displayed for an error) still flows through the
+      // writers above.
+      outputError: () => {},
     })
     .exitOverride();
 
@@ -93,6 +100,14 @@ export function createCliProgram(deps: CliRunDeps): Command {
   }
 
   return program;
+}
+
+/** Command names the program exposes, including the built-in help command. */
+function availableCommandNames(program: Command): readonly string[] {
+  return program
+    .createHelp()
+    .visibleCommands(program)
+    .map((command) => command.name());
 }
 
 /**
@@ -120,7 +135,13 @@ export function runCli(
     return { exitCode: 0 };
   } catch (error) {
     if (error instanceof CommanderError) {
-      return { exitCode: error.exitCode };
+      const report = formatCliError(error, availableCommandNames(program));
+      if (report === null) {
+        // Informational exit (help/version): output was already written.
+        return { exitCode: error.exitCode };
+      }
+      stderr(report.message);
+      return { exitCode: report.exitCode };
     }
     throw error;
   }
