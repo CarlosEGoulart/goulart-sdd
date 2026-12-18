@@ -11,3 +11,4 @@ export * from "./freshness.js";
 export * from "./transitions.js";
 export * from "./resolve.js";
 export * from "./gate.js";
+export * from "./collect.js";

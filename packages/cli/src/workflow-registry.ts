@@ -142,12 +142,12 @@ export const WORKFLOW_OPERATIONS: readonly WorkflowOperationDefinition[] = [
     name: "lifecycle",
     description: "Return the lifecycle decision for a change",
     inputs: [CHANGE_OPTION],
-    execution: "deferred",
+    execution: "core-service",
   },
   {
     name: "archive",
     description: "Archive a completed change",
     inputs: [CHANGE_OPTION],
-    execution: "deferred",
+    execution: "core-service",
   },
 ];
