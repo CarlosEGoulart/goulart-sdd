@@ -4,7 +4,7 @@ import type { ManagedFileAction } from "./types.js";
 
 /**
  * Deterministic reconciliation of backend-owned configuration
- * (`openspec/config.yaml`).
+ * (the engine-owned backend config file).
  *
  * Backend preparation must preserve user-authored `context`, `rules`,
  * `operations`, and other unmanaged configuration while reconciling only the

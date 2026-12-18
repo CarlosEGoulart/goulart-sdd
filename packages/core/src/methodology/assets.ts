@@ -12,15 +12,16 @@ import { GENERATED_CANONICAL_METHODOLOGY_ASSET_CONTENT } from "./generated-canon
  * Canonical payload set (19 assets):
  * - five commands: `methodology/commands/goulart-{plan,review,apply,verify,archive}.md`
  * - five skills: `methodology/skills/goulart-{plan,review,apply,verify,archive}/SKILL.md`
- * - Goulart schema: `openspec/schemas/goulart-sdd/schema.yaml`
- * - eight schema templates: `openspec/schemas/goulart-sdd/templates/*.md`
+ * - the Goulart schema and its eight templates, keyed under the canonical
+ *   schema asset family (the backend install mapping is owned by the engine)
  *
  * Install mappings owned by downstream consumers (adapter installer and
  * backend preparation) — adapters copy these bytes and only add
  * OpenCode-specific paths/wrappers; they never redefine the methodology:
  * - `methodology/commands/<name>` -> `.opencode/commands/<name>`
  * - `methodology/skills/<dir>/SKILL.md` -> `.opencode/skills/<dir>/SKILL.md`
- * - `openspec/schemas/goulart-sdd/<file>` -> `openspec/schemas/goulart-sdd/<file>`
+ * - canonical schema family assets -> the backend schema directory family,
+ *   one-to-one (only the engine knows the backend install paths)
  */
 
 /** Canonical methodology payloads keyed by logical asset path, as exact UTF-8 bytes. */

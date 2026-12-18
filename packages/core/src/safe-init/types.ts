@@ -11,7 +11,8 @@
  * The policy covers the three managed categories of the runtime manifest:
  * the Goulart config (`.goulart/config.yaml`), adapter assets
  * (`.opencode/commands`, `.opencode/skills`), and backend assets
- * (`openspec/config.yaml`, the Goulart schema, and its templates).
+ * (the engine-owned backend config file, the Goulart schema, and its
+ * templates).
  *
  * This module is the pure policy surface: it models hashing inputs, the
  * managed-file inventory, per-file conflict decisions, and explicit

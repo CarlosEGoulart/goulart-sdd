@@ -67,7 +67,7 @@
 
 - [x] 5.7 Implement archive delegation with Goulart/task/strict-validation preflight and one OpenSpec archive operation that returns available sync totals without a separate sync command. RED: add `packages/openspec-engine/test/engine.test.ts::delegatesArchiveAndReturnsResult`, `blocksArchivePreflight`, `usesSingleArchiveOperation`, and `bridgeArchivesWithoutUpstreamSkill` first and confirm expected failures; GREEN: implement preflight, archive, and normalization; REFACTOR: isolate preflight from execution; verify the tests pass. Primary coverage: TP-080. Related coverage: TP-089, TP-090, TP-091.
 
-- [ ] 5.8 Keep OpenSpec-specific paths and process spawning inside the engine package while preserving the public engine contract. RED: add `packages/openspec-engine/test/isolation.test.ts::keepsBackendPathsInsideEngine` and `keepsBackendProcessInsideEngine` first and confirm expected failures; GREEN: move/re-export the implementation behind public package entrypoints; REFACTOR: keep one public composition surface; verify the isolation tests pass. Primary coverage: TP-087. Related coverage: TP-088.
+- [x] 5.8 Keep OpenSpec-specific paths and process spawning inside the engine package while preserving the public engine contract. RED: add `packages/openspec-engine/test/isolation.test.ts::keepsBackendPathsInsideEngine` and `keepsBackendProcessInsideEngine` first and confirm expected failures; GREEN: move/re-export the implementation behind public package entrypoints; REFACTOR: keep one public composition surface; verify the isolation tests pass. Primary coverage: TP-087. Related coverage: TP-088.
 
 ## 6. OpenCode Adapter and Installed Runtime Assets
 

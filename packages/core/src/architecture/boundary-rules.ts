@@ -20,6 +20,25 @@ export const BACKEND_MODULE_SPECIFIER = "@fission-ai/openspec";
 /** Backend executable that only the engine package may spawn. */
 export const BACKEND_EXECUTABLE = "openspec";
 
+/**
+ * OpenSpec workflow root path prefix (backend-owned config, schema, change,
+ * and spec paths). Only the engine package may reference these paths; every
+ * other production source reaches workflow files through the engine
+ * interface (openspec-engine spec "OpenSpec-specific paths are isolated").
+ */
+export const BACKEND_WORKFLOW_PATH_PREFIX = "openspec/";
+
+/**
+ * The frozen generated canonical payload module. Its content is generated
+ * verbatim from the core asset tree and is installed payload data, not
+ * executable path logic; installed payload content is governed by the
+ * adapter install tests. This exact module is exempt from the
+ * `backend-path` rule only — never from any other rule — and the violation
+ * fixtures prove detection stays intact everywhere else.
+ */
+export const CANONICAL_PAYLOAD_SOURCE_MODULE =
+  "packages/core/src/methodology/generated-canonical-methodology-assets.ts";
+
 /** Source root sanctioned to reference the backend package and process. */
 export const ENGINE_PACKAGE_SOURCE_ROOT = "packages/openspec-engine/src";
 
@@ -47,6 +66,13 @@ export interface BoundaryRule {
   readonly description: string;
   /** Line pattern whose match identifies a violation. */
   readonly pattern: RegExp;
+  /**
+   * Exact production source files exempt for this rule only, for the rare
+   * case where a frozen data file necessarily contains a boundary token
+   * without carrying the forbidden executable behavior. The exemption is an
+   * exact file path, never a pattern, and applies to no other rule.
+   */
+  readonly exemptFiles?: readonly string[];
 }
 
 function escapeRegExp(value: string): string {
@@ -84,5 +110,18 @@ export const BOUNDARY_RULES: readonly BoundaryRule[] = [
         BACKEND_EXECUTABLE,
       )}\\b`,
     ),
+  },
+  {
+    id: "backend-path",
+    description:
+      "Any reference to the OpenSpec workflow path prefix (backend-owned config, schema, change, or spec paths) outside the engine package; workflow file references must go through the engine interface.",
+    pattern: new RegExp(`\\b${escapeRegExp(BACKEND_WORKFLOW_PATH_PREFIX)}`),
+    exemptFiles: [CANONICAL_PAYLOAD_SOURCE_MODULE],
+  },
+  {
+    id: "backend-process",
+    description:
+      "Any child-process execution surface outside the engine package; only the engine package may execute backend processes.",
+    pattern: /\bchild_process\b/,
   },
 ];

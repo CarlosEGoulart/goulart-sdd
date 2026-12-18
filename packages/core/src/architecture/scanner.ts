@@ -74,6 +74,9 @@ export function scanFile(
       continue;
     }
     for (const rule of BOUNDARY_RULES) {
+      if (rule.exemptFiles?.includes(input.path)) {
+        continue;
+      }
       const match = rule.pattern.exec(line);
       if (match !== null) {
         violations.push({
