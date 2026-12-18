@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "build": "tsup --config ../../tsup.config.ts",
+    "prepack": "tsup --config ../../tsup.config.ts --silent",
     "test": "vitest run"
   },
   "dependencies": {

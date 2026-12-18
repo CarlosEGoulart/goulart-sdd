@@ -99,7 +99,7 @@
 
 ## 8. Packaging, Local Registry, E2E, and Release Harness
 
-- [ ] 8.1 Pack and install the CLI from the tarball, proving global and npx-style execution without workspace source files. RED: add `packages/cli/test/pack.test.ts::packedGlobalInstallExposesCommand` and `packedNpxExecutesInit` first and confirm expected failures; GREEN: configure the package build/files/bin and isolated installation; REFACTOR: centralize package metadata; verify the tests pass. Primary coverage: TP-003. Related coverage: TP-004.
+- [x] 8.1 Pack and install the CLI from the tarball, proving global and npx-style execution without workspace source files. RED: add `packages/cli/test/pack.test.ts::packedGlobalInstallExposesCommand` and `packedNpxExecutesInit` first and confirm expected failures; GREEN: configure the package build/files/bin and isolated installation; REFACTOR: centralize package metadata; verify the tests pass. Primary coverage: TP-003. Related coverage: TP-004.
 
 - [ ] 8.2 Enforce the explicit tarball allow-list and verify that runtime assets and the declared backend dependency are present without separately published internal workspaces. RED: add `packages/cli/test/pack.test.ts::isolatedPackedCliExecutes` and `isolatedInstallResolvesNoWorkspacePackages` first and confirm expected failures; GREEN: adjust the package files list and build output and create `scripts/verify-pack.mjs`; REFACTOR: use one asset manifest; verify `npm pack --json && node scripts/verify-pack.mjs` inspection and the tests pass. Primary coverage: TP-111. Related coverage: TP-112.
 

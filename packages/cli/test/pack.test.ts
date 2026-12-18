@@ -1,29 +1,25 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-
-const repositoryRoot = process.cwd();
-
-const packageManifestPaths = {
-  root: resolve(repositoryRoot, "package.json"),
-  cli: resolve(repositoryRoot, "packages/cli/package.json"),
-  core: resolve(repositoryRoot, "packages/core/package.json"),
-  opencodeAdapter: resolve(
-    repositoryRoot,
-    "packages/opencode-adapter/package.json",
-  ),
-  openspecEngine: resolve(
-    repositoryRoot,
-    "packages/openspec-engine/package.json",
-  ),
-} as const;
-
-async function readJson(path: string): Promise<Record<string, unknown>> {
-  return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
-}
+import {
+  createIsolatedWorkRoot,
+  ensureCliBuildOutput,
+  globalPrefixBinDir,
+  globalPrefixPackageDir,
+  installTarballIntoIsolatedPrefix,
+  packCliTarball,
+  packedTarballPath,
+  packageManifestPaths,
+  readJson,
+  removeIsolatedWorkRoot,
+  repositoryFreePath,
+  repositoryRoot,
+  simulateFreshPackageState,
+} from "./helpers/pack-harness.js";
 
 describe("CLI package metadata", () => {
   it("packageMetadataIsDeterministic", async () => {
@@ -205,4 +201,86 @@ describe("CLI package isolation", () => {
   // from npm; keep this integration boundary above the default unit-test
   // timeout without changing its assertions.
   }, 60_000);
+});
+
+describe("CLI packed tarball execution", () => {
+  // TP-003/TP-004 (specs/cli-contract/spec.md, "CLI package is installable
+  // via npm"): the packed `goulart-sdd` tarball must install and execute as a
+  // self-contained package. Each test starts from a simulated fresh package
+  // state (no pre-existing build output, as in a fresh clone or CI) so the
+  // package's own pack path must produce the executable runtime, and runs
+  // every execution outside the workspace with a repository-free PATH.
+
+  it("packedGlobalInstallExposesCommand", async () => {
+    const workRoot = await createIsolatedWorkRoot();
+    try {
+      simulateFreshPackageState();
+      const report = packCliTarball(workRoot);
+      const prefix = installTarballIntoIsolatedPrefix(
+        workRoot,
+        packedTarballPath(workRoot, report),
+      );
+
+      // The global installation exposes the `goulart` command on PATH.
+      expect(
+        existsSync(join(globalPrefixBinDir(prefix), "goulart")),
+        "global install must expose the goulart command",
+      ).toBe(true);
+
+      const version = execFileSync("goulart", ["--version"], {
+        cwd: workRoot,
+        encoding: "utf8",
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          PATH: `${globalPrefixBinDir(prefix)}${delimiter}${repositoryFreePath()}`,
+        },
+      });
+      expect(version.trim()).toBe(report.version);
+
+      // Execution comes from packaged files only: the installed package
+      // carries the bundled entry point and no workspace source files.
+      const installedPackageDir = globalPrefixPackageDir(prefix);
+      expect(existsSync(join(installedPackageDir, "dist", "cli.js"))).toBe(
+        true,
+      );
+      expect(existsSync(join(installedPackageDir, "src"))).toBe(false);
+      expect(existsSync(join(installedPackageDir, "test"))).toBe(false);
+    } finally {
+      ensureCliBuildOutput();
+      await removeIsolatedWorkRoot(workRoot);
+    }
+    // Fresh-state pack, global install of the tarball (runtime dependency
+    // tree), and binary execution form one integration boundary.
+  }, 180_000);
+
+  it("packedNpxExecutesInit", async () => {
+    const workRoot = await createIsolatedWorkRoot();
+    try {
+      simulateFreshPackageState();
+      const report = packCliTarball(workRoot);
+
+      // npx-style execution: the tarball alone provides the command, with no
+      // global Goulart installation and no workspace binaries on PATH. The
+      // `./`-prefixed relative spec is how npm parses local tarball files;
+      // absolute paths are treated as shell commands instead.
+      const output = execFileSync(
+        "npx",
+        ["--yes", `./${report.filename}`, "init", "--help"],
+        {
+          cwd: workRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+          env: { ...process.env, PATH: repositoryFreePath() },
+        },
+      );
+      expect(output).toContain("Usage: goulart init");
+      expect(output).toContain("--agent <id>");
+    } finally {
+      ensureCliBuildOutput();
+      await removeIsolatedWorkRoot(workRoot);
+    }
+    // npx resolution of the tarball downloads the runtime dependency tree on
+    // a cold cache; keep the boundary above the default unit-test timeout.
+  }, 180_000);
 });
