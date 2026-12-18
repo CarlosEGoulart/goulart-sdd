@@ -1,7 +1,16 @@
-import { readFile, readdir } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as core from "@goulart-sdd/core";
+import * as adapter from "@goulart-sdd/opencode-adapter";
 
 const repositoryRoot = process.cwd();
 const adapterRoot = resolve(repositoryRoot, "packages/opencode-adapter");
@@ -139,5 +148,201 @@ describe("OpenCode adapter installation", () => {
     // No duplicate adapter-owned methodology: the adapter package must not
     // carry command/skill/schema/template payload files of its own.
     expect(await findAdapterOwnedMethodology(adapterRoot)).toEqual([]);
+  });
+});
+
+/**
+ * Task 6.1 — install the five canonical commands and five skill directories
+ * at OpenCode's native `.opencode/commands` and `.opencode/skills` paths.
+ *
+ * Primary coverage: TP-058 (opencode-adapter "Commands installed").
+ * Related coverage: TP-059 ("Skills installed") and TP-066 ("OpenCode
+ * discovery paths"). The basic flow must be additive and idempotent; the
+ * versioned conflict policy/confirmations belong to task 6.4 and the bridge
+ * payload rewrite to task 6.2, so neither is exercised here.
+ */
+
+async function withTempTargetRoot(
+  run: (targetRoot: string) => Promise<void>,
+): Promise<void> {
+  const targetRoot = await mkdtemp(join(tmpdir(), "goulart-adapter-install-"));
+  try {
+    await run(targetRoot);
+  } finally {
+    await rm(targetRoot, { recursive: true, force: true });
+  }
+}
+
+async function listInstalledRelativeFiles(
+  root: string,
+  prefix = "",
+): Promise<string[]> {
+  const collected: string[] = [];
+  const entries = await readdir(join(root, prefix), { withFileTypes: true });
+  for (const entry of entries) {
+    const relativePath = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      collected.push(...(await listInstalledRelativeFiles(root, relativePath)));
+    } else {
+      collected.push(relativePath);
+    }
+  }
+  return collected.sort();
+}
+
+describe("OpenCode adapter native asset installation (task 6.1)", () => {
+  it("installsAllGoulartCommands", async () => {
+    // TP-058: `.opencode/commands/` contains the five Goulart commands, each
+    // byte-identical to its canonical core payload.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    const canonical = core.getCanonicalMethodologyAssets();
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      const commandsDirectory = join(targetRoot, ".opencode", "commands");
+      const installedNames = (await readdir(commandsDirectory)).sort();
+      expect(installedNames).toEqual(
+        canonicalStages.map((stage) => `goulart-${stage}.md`).sort(),
+      );
+
+      for (const stage of canonicalStages) {
+        const logicalPath = `methodology/commands/goulart-${stage}.md`;
+        const payload = canonical[logicalPath];
+        expect(
+          payload,
+          `missing canonical command payload ${logicalPath}`,
+        ).toBeDefined();
+        const installedBytes = await readFile(
+          join(commandsDirectory, `goulart-${stage}.md`),
+        );
+        expect(
+          installedBytes.equals(Buffer.from(payload ?? new Uint8Array())),
+          `installed command goulart-${stage}.md is not byte-identical to the canonical core payload`,
+        ).toBe(true);
+      }
+    });
+  });
+
+  it("installsAllGoulartSkills", async () => {
+    // TP-059: `.opencode/skills/` contains the five Goulart skill directories,
+    // each containing SKILL.md byte-identical to its canonical core payload.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    const canonical = core.getCanonicalMethodologyAssets();
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      const skillsDirectory = join(targetRoot, ".opencode", "skills");
+      const entries = await readdir(skillsDirectory, { withFileTypes: true });
+      const installedSkillDirs = entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      expect(installedSkillDirs).toEqual(
+        canonicalStages.map((stage) => `goulart-${stage}`).sort(),
+      );
+
+      for (const stage of canonicalStages) {
+        const logicalPath = `methodology/skills/goulart-${stage}/SKILL.md`;
+        const payload = canonical[logicalPath];
+        expect(
+          payload,
+          `missing canonical skill payload ${logicalPath}`,
+        ).toBeDefined();
+
+        const skillDirectory = join(skillsDirectory, `goulart-${stage}`);
+        expect(await readdir(skillDirectory)).toEqual(["SKILL.md"]);
+        const installedBytes = await readFile(join(skillDirectory, "SKILL.md"));
+        expect(
+          installedBytes.equals(Buffer.from(payload ?? new Uint8Array())),
+          `installed skill goulart-${stage}/SKILL.md is not byte-identical to the canonical core payload`,
+        ).toBe(true);
+      }
+    });
+  });
+
+  it("usesOpencodeNativePaths", async () => {
+    // TP-066: the v0.2 adapter targets the documented OpenCode V2 project
+    // locations exclusively — commands under `.opencode/commands` and skills
+    // under `.opencode/skills` — and the install creates no other location.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+    expect(Array.isArray(adapter.OPENCODE_ADAPTER_ASSET_MANIFEST)).toBe(true);
+
+    const nativeRoots = [".opencode/commands", ".opencode/skills"];
+    for (const mapping of adapter.OPENCODE_ADAPTER_ASSET_MANIFEST) {
+      expect(
+        nativeRoots.some((nativeRoot) =>
+          mapping.targetPath.startsWith(`${nativeRoot}/`),
+        ),
+        `manifest target ${mapping.targetPath} is outside the OpenCode native locations`,
+      ).toBe(true);
+    }
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      // The install creates exactly the native OpenCode location and nothing
+      // else (no alternative/experimental destination directories).
+      expect(await readdir(targetRoot)).toEqual([".opencode"]);
+
+      // Every installed file is exactly one manifest target: flat
+      // `goulart-*.md` command files and `goulart-*/SKILL.md` skill files.
+      expect(await listInstalledRelativeFiles(targetRoot)).toEqual(
+        adapter.OPENCODE_ADAPTER_ASSET_MANIFEST.map(
+          (mapping) => mapping.targetPath,
+        ).sort(),
+      );
+    });
+  });
+
+  it("basicInstallIsAdditiveAndIdempotent", async () => {
+    // Basic-flow guarantee for task 6.1: installation is additive (unrelated
+    // and modified content is never destroyed) and idempotent (re-running
+    // rewrites nothing). The versioned conflict policy and confirmations are
+    // task 6.4 and are deliberately not implemented here.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    await withTempTargetRoot(async (targetRoot) => {
+      // Unrelated pre-existing content is preserved by an additive install.
+      await mkdir(join(targetRoot, "src"), { recursive: true });
+      await writeFile(
+        join(targetRoot, "src", "index.ts"),
+        "export const value = 1;\n",
+      );
+
+      const first = await adapter.installOpenCodeAdapterAssets({ targetRoot });
+      expect(first.written).toHaveLength(
+        adapter.OPENCODE_ADAPTER_ASSET_MANIFEST.length,
+      );
+      expect(first.unchanged).toEqual([]);
+      expect(first.conflicts).toEqual([]);
+
+      // A second install is idempotent: nothing rewritten, everything already
+      // byte-identical, no conflicts.
+      const second = await adapter.installOpenCodeAdapterAssets({ targetRoot });
+      expect(second.written).toEqual([]);
+      expect([...second.unchanged].sort()).toEqual([...first.written].sort());
+      expect(second.conflicts).toEqual([]);
+
+      // Unrelated content is untouched.
+      expect(await readFile(join(targetRoot, "src", "index.ts"), "utf8")).toBe(
+        "export const value = 1;\n",
+      );
+
+      // A user-modified adapter file is never silently overwritten by the
+      // basic flow; it is reported as a conflict for the later versioned
+      // conflict policy (task 6.4) instead.
+      const modifiedTarget = ".opencode/commands/goulart-plan.md";
+      await writeFile(join(targetRoot, modifiedTarget), "user-modified\n");
+      const third = await adapter.installOpenCodeAdapterAssets({ targetRoot });
+      expect(third.conflicts).toEqual([modifiedTarget]);
+      expect(third.written).toEqual([]);
+      expect(await readFile(join(targetRoot, modifiedTarget), "utf8")).toBe(
+        "user-modified\n",
+      );
+    });
   });
 });

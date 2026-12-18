@@ -4,3 +4,6 @@ export const opencodeAdapterPackageBoundary = {
   core: corePackageBoundary,
   package: "@goulart-sdd/opencode-adapter",
 } as const;
+
+export * from "./manifest.js";
+export * from "./install.js";

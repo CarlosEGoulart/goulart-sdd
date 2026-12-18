@@ -71,7 +71,7 @@
 
 ## 6. OpenCode Adapter and Installed Runtime Assets
 
-- [ ] 6.1 Install all five Goulart commands and five skill directories at OpenCode's native `.opencode/commands` and `.opencode/skills` paths. RED: add `packages/opencode-adapter/test/install.test.ts::installsAllGoulartCommands`, `installsAllGoulartSkills`, and `usesOpencodeNativePaths` first and confirm expected failures; GREEN: implement the manifest-driven installer; REFACTOR: use one manifest; verify the tests pass. Primary coverage: TP-058. Related coverage: TP-059, TP-066.
+- [x] 6.1 Install all five Goulart commands and five skill directories at OpenCode's native `.opencode/commands` and `.opencode/skills` paths. RED: add `packages/opencode-adapter/test/install.test.ts::installsAllGoulartCommands`, `installsAllGoulartSkills`, and `usesOpencodeNativePaths` first and confirm expected failures; GREEN: implement the manifest-driven installer; REFACTOR: use one manifest; verify the tests pass. Primary coverage: TP-058. Related coverage: TP-059, TP-066.
 
 - [ ] 6.2 Rewrite the canonical commands, five skills, schema, and templates so every backend operation uses the version-pinned `goulart workflow` bridge and no installed instruction contains a raw `openspec` command. RED: add `packages/opencode-adapter/test/install.test.ts::installedRuntimeHasNoRawBackendCalls` and `installedSkillsUsePinnedGoulartPackage` first and confirm the current assets fail; GREEN: rewrite the payloads and preserve their gate semantics; REFACTOR: centralize bridge invocation text; verify the installed-asset tests pass. Primary coverage: TP-061. Related coverage: TP-062.
 
