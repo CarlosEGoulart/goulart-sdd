@@ -7,3 +7,4 @@ export const opencodeAdapterPackageBoundary = {
 
 export * from "./manifest.js";
 export * from "./install.js";
+export * from "./version.js";

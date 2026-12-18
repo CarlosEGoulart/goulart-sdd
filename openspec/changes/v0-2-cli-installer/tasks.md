@@ -77,7 +77,7 @@
 
 - [x] 6.3 Preserve core payload ownership and make the installed runtime self-contained without upstream `openspec-*` or `opsx-*` dependencies, including an archive route that works without the upstream archive skill. RED: add `packages/opencode-adapter/test/install.test.ts::archiveDoesNotRequireUpstreamSkill` first and confirm the expected failure; GREEN: remove the upstream dependency from the packaged archive flow; REFACTOR: keep dependency checks asset-based; verify the test passes. Primary coverage: TP-063.
 
-- [ ] 6.4 Record the adapter version and apply the same safe modified-file prompt policy used by core initialization to adapter assets. RED: add `packages/opencode-adapter/test/install.test.ts::recordsAdapterVersion` and `promptsBeforeOverwritingModifiedFile` first and confirm expected failures; GREEN: implement version recording and conflict handling; REFACTOR: reuse core policy types; verify the tests pass. Primary coverage: TP-064. Related coverage: TP-065.
+- [x] 6.4 Record the adapter version and apply the same safe modified-file prompt policy used by core initialization to adapter assets. RED: add `packages/opencode-adapter/test/install.test.ts::recordsAdapterVersion` and `promptsBeforeOverwritingModifiedFile` first and confirm expected failures; GREEN: implement version recording and conflict handling; REFACTOR: reuse core policy types; verify the tests pass. Primary coverage: TP-064. Related coverage: TP-065.
 
 ## 7. Public CLI and Workflow Bridge
 

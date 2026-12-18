@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import * as core from "@goulart-sdd/core";
 import * as adapter from "@goulart-sdd/opencode-adapter";
 import { reconcileBackendAssets } from "@goulart-sdd/openspec-engine";
@@ -662,6 +663,260 @@ describe("OpenCode adapter self-contained runtime (task 6.3)", () => {
         archiveSkill,
         "installed archive skill lost the raw escape hatch boundary",
       ).toContain("escape hatch");
+    });
+  });
+});
+
+/**
+ * Task 6.4 — record the adapter version and apply the core safe
+ * modified-file policy to adapter assets.
+ *
+ * Primary coverage: TP-064 (opencode-adapter "Adapter files are versioned" /
+ * "Version recorded"). Related coverage: TP-065 ("Existing adapter files are
+ * handled safely" / "Modified file detected").
+ *
+ * Version recording goes through the core configuration contract
+ * (`.goulart/config.yaml`, `adapterVersion` field matching the package
+ * version). The modified-file surface is the core task 4.1 content-hash
+ * conflict policy applied to `adapter-asset` managed files: a modified file
+ * is never overwritten silently and the explicit per-file decision
+ * (overwrite/keep/skip) is obtained through an injectable prompt seam that
+ * the init orchestrator (task 7.x) drives with its real confirmation flow.
+ * A clean re-install stays byte-identical and never prompts.
+ */
+describe("OpenCode adapter version recording and safe conflict policy (task 6.4)", () => {
+  it("recordsAdapterVersion", async () => {
+    // TP-064: the installed adapter version is recorded in
+    // `.goulart/config.yaml` through the core configuration contract.
+    expect(typeof adapter.recordOpenCodeAdapterVersion).toBe("function");
+
+    // The published package identity supplies the adapter version recorded
+    // in the config and pinned by the bridge (same source as the task
+    // 6.1/6.2 checks above).
+    const publishedPackage = JSON.parse(
+      await readFile(
+        resolve(repositoryRoot, "packages/cli/package.json"),
+        "utf8",
+      ),
+    ) as { name: string; version: string };
+    expect(publishedPackage.name).toBe("goulart-sdd");
+
+    // The adapter's single version constant matches the published package
+    // version.
+    expect(adapter.OPENCODE_ADAPTER_VERSION).toBe(publishedPackage.version);
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      // Fresh target: recording creates the config carrying the
+      // adapterVersion field matching the package version.
+      const created = await adapter.recordOpenCodeAdapterVersion({
+        targetRoot,
+      });
+      expect(created.action).toBe("create");
+      expect(created.adapterVersionUpdated).toBe(true);
+      expect(created.adapterVersion).toBe(publishedPackage.version);
+      expect(created.preservedKeys).toEqual([]);
+
+      const configPath = join(targetRoot, ".goulart", "config.yaml");
+      const createdSource = await readFile(configPath, "utf8");
+      expect(parseYaml(createdSource)).toMatchObject({
+        adapterVersion: publishedPackage.version,
+      });
+
+      // Recording is idempotent: re-recording an already-recorded config is
+      // byte-identical (clean re-install stays identical).
+      const recorded = await adapter.recordOpenCodeAdapterVersion({
+        targetRoot,
+      });
+      expect(recorded.action).toBe("reconcile");
+      expect(recorded.adapterVersionUpdated).toBe(false);
+      expect(await readFile(configPath, "utf8")).toBe(createdSource);
+
+      // Existing user-authored config: recording enforces only the
+      // adapterVersion field, preserves every other key verbatim, and stays
+      // valid under the core configuration contract.
+      await writeFile(
+        configPath,
+        [
+          "schema: goulart-sdd",
+          "agent: opencode",
+          "workflowEngine: openspec",
+          "customUserKey: preserved-value",
+          "",
+        ].join("\n"),
+      );
+      const updated = await adapter.recordOpenCodeAdapterVersion({
+        targetRoot,
+      });
+      expect(updated.action).toBe("reconcile");
+      expect(updated.adapterVersionUpdated).toBe(true);
+      expect([...updated.preservedKeys].sort()).toEqual(
+        ["agent", "customUserKey", "schema", "workflowEngine"].sort(),
+      );
+
+      const updatedSource = await readFile(configPath, "utf8");
+      const config = core.parseGoulartConfig(updatedSource);
+      expect(config.adapterVersion).toBe(publishedPackage.version);
+      expect(config.schema).toBe("goulart-sdd");
+      expect(config.agent).toBe("opencode");
+      expect(config.workflowEngine).toBe("openspec");
+      expect(parseYaml(updatedSource)).toMatchObject({
+        customUserKey: "preserved-value",
+      });
+    });
+  });
+
+  it("promptsBeforeOverwritingModifiedFile", async () => {
+    // TP-065: a user-modified adapter file is never overwritten silently.
+    // The installer obtains an explicit per-file decision
+    // (overwrite/keep/skip) through the injected prompt seam, and a clean
+    // re-install is identical without prompting.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    const canonical = core.getCanonicalMethodologyAssets();
+    const canonicalCommand =
+      canonical["methodology/commands/goulart-plan.md"];
+    const canonicalSkill =
+      canonical["methodology/skills/goulart-review/SKILL.md"];
+    expect(canonicalCommand).toBeInstanceOf(Uint8Array);
+    expect(canonicalSkill).toBeInstanceOf(Uint8Array);
+    if (canonicalCommand === undefined || canonicalSkill === undefined) {
+      throw new Error(
+        "canonical command/skill payloads are required for the TP-065 checks",
+      );
+    }
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      const modifiedCommand = ".opencode/commands/goulart-plan.md";
+      const modifiedSkill = ".opencode/skills/goulart-review/SKILL.md";
+      const userCommandContent = "user-modified command\n";
+      const userSkillContent = "user-modified skill\n";
+
+      // Clean re-install is identical: every file already matches by content
+      // hash, nothing is rewritten, and the prompt seam is never consulted.
+      const cleanResult = await adapter.installOpenCodeAdapterAssets({
+        targetRoot,
+        conflictPrompt: () => {
+          throw new Error(
+            "clean re-install must not prompt for modified files",
+          );
+        },
+      });
+      expect(cleanResult.written).toEqual([]);
+      expect(cleanResult.conflicts).toEqual([]);
+      expect([...cleanResult.unchanged].sort()).toEqual(
+        adapter.OPENCODE_ADAPTER_ASSET_MANIFEST.map(
+          (mapping) => mapping.targetPath,
+        ).sort(),
+      );
+
+      // Two adapter files are user-modified.
+      await writeFile(join(targetRoot, modifiedCommand), userCommandContent);
+      await writeFile(join(targetRoot, modifiedSkill), userSkillContent);
+
+      // Without the decision seam, modified files are only reported and
+      // never overwritten (basic flow frozen by task 6.1): no silent
+      // overwrite happens.
+      const undecided = await adapter.installOpenCodeAdapterAssets({
+        targetRoot,
+      });
+      expect([...undecided.conflicts].sort()).toEqual(
+        [modifiedCommand, modifiedSkill].sort(),
+      );
+      expect(await readFile(join(targetRoot, modifiedCommand), "utf8")).toBe(
+        userCommandContent,
+      );
+      expect(await readFile(join(targetRoot, modifiedSkill), "utf8")).toBe(
+        userSkillContent,
+      );
+
+      // With the prompt seam, the installer asks for each modified file
+      // specifically, carrying the content-hash conflict evidence through
+      // the core managed-file conflict type.
+      const prompts: core.ManagedFileConflict[] = [];
+      const keepResult = await adapter.installOpenCodeAdapterAssets({
+        targetRoot,
+        conflictPrompt: (conflict) => {
+          prompts.push(conflict);
+          return conflict.relativePath === modifiedCommand ? "keep" : "skip";
+        },
+      });
+      expect(prompts.map((prompt) => prompt.relativePath).sort()).toEqual(
+        [modifiedCommand, modifiedSkill].sort(),
+      );
+      for (const prompt of prompts) {
+        expect(prompt.kind).toBe("adapter-asset");
+        expect(prompt.expectedHash).toBe(
+          core.hashManagedFileContent(
+            prompt.relativePath === modifiedCommand
+              ? canonicalCommand
+              : canonicalSkill,
+          ),
+        );
+        expect(prompt.observedHash).toBe(
+          core.hashManagedFileContent(
+            prompt.relativePath === modifiedCommand
+              ? userCommandContent
+              : userSkillContent,
+          ),
+        );
+      }
+
+      // "keep" and "skip" preserve the user's file; nothing is overwritten
+      // without an explicit overwrite decision.
+      expect(keepResult.written).toEqual([]);
+      expect([...keepResult.conflicts].sort()).toEqual(
+        [modifiedCommand, modifiedSkill].sort(),
+      );
+      expect(keepResult.resolutions).toEqual(
+        expect.arrayContaining([
+          { relativePath: modifiedCommand, resolution: "keep" },
+          { relativePath: modifiedSkill, resolution: "skip" },
+        ]),
+      );
+      expect(await readFile(join(targetRoot, modifiedCommand), "utf8")).toBe(
+        userCommandContent,
+      );
+      expect(await readFile(join(targetRoot, modifiedSkill), "utf8")).toBe(
+        userSkillContent,
+      );
+
+      // An explicit "overwrite" decision applies the canonical payload to
+      // the modified files.
+      const overwriteResult = await adapter.installOpenCodeAdapterAssets({
+        targetRoot,
+        conflictPrompt: () => "overwrite",
+      });
+      expect([...overwriteResult.written].sort()).toEqual(
+        [modifiedCommand, modifiedSkill].sort(),
+      );
+      expect(overwriteResult.conflicts).toEqual([]);
+      expect(
+        (await readFile(join(targetRoot, modifiedCommand))).equals(
+          Buffer.from(canonicalCommand),
+        ),
+      ).toBe(true);
+      expect(
+        (await readFile(join(targetRoot, modifiedSkill))).equals(
+          Buffer.from(canonicalSkill),
+        ),
+      ).toBe(true);
+
+      // After the explicit overwrite, re-installing is clean and identical
+      // again: every file matches by content hash and no prompt occurs.
+      const finalResult = await adapter.installOpenCodeAdapterAssets({
+        targetRoot,
+        conflictPrompt: () => {
+          throw new Error(
+            "clean re-install after explicit overwrite must not prompt",
+          );
+        },
+      });
+      expect(finalResult.written).toEqual([]);
+      expect(finalResult.conflicts).toEqual([]);
     });
   });
 });

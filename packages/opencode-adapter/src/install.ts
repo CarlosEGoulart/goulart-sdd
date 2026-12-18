@@ -1,85 +1,140 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { getCanonicalMethodologyAssets } from "@goulart-sdd/core";
 import {
-  OPENCODE_ADAPTER_ASSET_MANIFEST,
-  type OpenCodeAdapterAssetMapping,
-} from "./manifest.js";
+  buildManagedFileInventory,
+  createFileSystemManagedFileStateProvider,
+  getCanonicalMethodologyAssets,
+  resolveManagedFileConflicts,
+  type ManagedFileConflict,
+  type ManagedFileExpectation,
+  type ManagedFileStateProvider,
+} from "@goulart-sdd/core";
+import { OPENCODE_ADAPTER_ASSET_MANIFEST } from "./manifest.js";
+
+/**
+ * Explicit per-file resolution choices for a user-modified adapter asset
+ * (opencode-adapter spec "Existing adapter files are handled safely": the
+ * user chooses between overwriting, keeping the existing file, or skipping).
+ */
+export const OPENCODE_ADAPTER_CONFLICT_RESOLUTIONS = [
+  "overwrite",
+  "keep",
+  "skip",
+] as const;
+
+/** One explicit per-file resolution for a modified adapter asset. */
+export type OpenCodeAdapterConflictResolution =
+  (typeof OPENCODE_ADAPTER_CONFLICT_RESOLUTIONS)[number];
+
+/**
+ * Injectable per-file decision seam for modified adapter assets (task 6.4).
+ *
+ * The adapter never prompts directly and never overwrites a modified file
+ * without an explicit decision: the orchestrator (the init CLI confirmation
+ * flow, task 7.x) presents the choice for one specific modified file and
+ * returns the user's decision. The conflict evidence carries the core
+ * managed-file conflict type (content hashes, never timestamps).
+ */
+export type OpenCodeAdapterConflictPrompt = (
+  conflict: ManagedFileConflict,
+) =>
+  | Promise<OpenCodeAdapterConflictResolution>
+  | OpenCodeAdapterConflictResolution;
+
+/** One recorded per-file conflict decision from one install pass. */
+export interface OpenCodeAdapterFileResolution {
+  /** Root-relative POSIX path of the modified adapter file. */
+  readonly relativePath: string;
+  /** The explicit decision obtained for that file. */
+  readonly resolution: OpenCodeAdapterConflictResolution;
+}
 
 /** Options for {@link installOpenCodeAdapterAssets}. */
 export interface InstallOpenCodeAdapterAssetsOptions {
   /** Absolute path of the target repository root being initialized. */
   readonly targetRoot: string;
+  /**
+   * Injected per-file decision seam (task 6.4). When absent, modified files
+   * are only reported as conflicts and never overwritten (the basic flow
+   * frozen by task 6.1).
+   */
+  readonly conflictPrompt?: OpenCodeAdapterConflictPrompt;
+  /**
+   * Injected managed-file content-hash state provider; defaults to the
+   * filesystem provider rooted at {@link targetRoot}. Filesystem timestamps
+   * are never part of conflict detection (core safe-init policy).
+   */
+  readonly stateProvider?: ManagedFileStateProvider;
 }
 
 /**
- * Deterministic result of one basic adapter installation pass. Reported paths
- * are manifest target paths relative to the target root, in manifest order.
+ * Deterministic result of one adapter installation pass. Reported paths are
+ * manifest target paths relative to the target root, in manifest order.
  *
- * The basic flow is additive and idempotent: missing targets are written from
- * canonical bytes, identical targets are left untouched, and existing targets
- * with different content are reported as conflicts and never overwritten.
- * The versioned conflict policy and confirmation prompts belong to task 6.4.
+ * Installation is content-hash driven through the core task 4.1 managed-file
+ * policy: absent targets are written from canonical bytes, byte-identical
+ * targets are left untouched, and user-modified targets are never overwritten
+ * silently. With an injected {@link InstallOpenCodeAdapterAssetsOptions.conflictPrompt},
+ * each modified file receives one explicit per-file decision (overwrite/
+ * keep/skip) recorded in `resolutions`; without it, modified files are only
+ * reported in `conflicts`.
  */
 export interface OpenCodeAdapterInstallResult {
   /** Target paths written from canonical payloads during this call. */
   readonly written: readonly string[];
   /** Target paths that already held byte-identical canonical content. */
   readonly unchanged: readonly string[];
-  /** Target paths that exist with different content and were not overwritten. */
+  /**
+   * Target paths that exist with different content and were not overwritten:
+   * modified files without an explicit overwrite decision (kept, skipped, or
+   * undecided).
+   */
   readonly conflicts: readonly string[];
+  /**
+   * Explicit per-file decisions obtained through the conflict prompt, in
+   * manifest order. Empty for the basic flow (no prompt injected).
+   */
+  readonly resolutions: readonly OpenCodeAdapterFileResolution[];
 }
 
-async function readExistingFile(
-  filePath: string,
-): Promise<Buffer | undefined> {
-  try {
-    return await readFile(filePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-async function applyMapping(
-  mapping: OpenCodeAdapterAssetMapping,
+async function writeCanonicalPayload(
+  targetPath: string,
   payload: Uint8Array,
-  targetRoot: string,
-): Promise<"written" | "unchanged" | "conflict"> {
-  const targetPath = join(targetRoot, mapping.targetPath);
-  const existing = await readExistingFile(targetPath);
-  if (existing === undefined) {
-    await mkdir(dirname(targetPath), { recursive: true });
-    await writeFile(targetPath, payload);
-    return "written";
-  }
-  if (Buffer.from(payload).equals(existing)) {
-    return "unchanged";
-  }
-  return "conflict";
+): Promise<void> {
+  await mkdir(dirname(targetPath), { recursive: true });
+  await writeFile(targetPath, payload);
 }
 
 /**
  * Installs the canonical Goulart commands and skills at OpenCode's native
  * `.opencode/commands` and `.opencode/skills` locations (task 6.1;
  * opencode-adapter spec "OpenCode adapter files are installed" and "OpenCode
- * native locations remain the v0.2 target"; TP-058, TP-059, TP-066).
+ * native locations remain the v0.2 target"; TP-058, TP-059, TP-066) under the
+ * core safe modified-file policy (task 6.4; opencode-adapter "Existing
+ * adapter files are handled safely"; TP-065).
  *
  * Payload bytes come exclusively from the core-owned canonical asset set —
  * the adapter contributes only the manifest path mapping, never methodology
- * content. Bridge payload rewriting (task 6.2) and adapter-version recording
- * with the safe conflict policy (task 6.4) are deliberately out of scope.
+ * content. Modified-file detection is content-hash based through the core
+ * task 4.1 managed-file policy (`adapter-asset` kind): absent files are
+ * created, byte-identical files stay untouched, and user-modified files are
+ * preserved until the injected {@link OpenCodeAdapterConflictPrompt} records
+ * an explicit per-file decision (overwrite/keep/skip). The interactive CLI
+ * confirmation flow that drives the prompt belongs to task 7.x.
  */
 export async function installOpenCodeAdapterAssets(
   options: InstallOpenCodeAdapterAssetsOptions,
 ): Promise<OpenCodeAdapterInstallResult> {
   const canonicalAssets = getCanonicalMethodologyAssets();
-  const written: string[] = [];
-  const unchanged: string[] = [];
-  const conflicts: string[] = [];
+  const stateProvider =
+    options.stateProvider ??
+    createFileSystemManagedFileStateProvider(options.targetRoot);
 
+  // 1. Build the core managed-file inventory for the adapter assets: every
+  //    manifest target is an `adapter-asset` expectation carrying its
+  //    canonical content, hashed deterministically by the core policy.
+  const expectations: ManagedFileExpectation[] = [];
+  const payloadByTargetPath = new Map<string, Uint8Array>();
   for (const mapping of OPENCODE_ADAPTER_ASSET_MANIFEST) {
     const payload = canonicalAssets[mapping.sourceLogicalPath];
     if (payload === undefined) {
@@ -87,13 +142,102 @@ export async function installOpenCodeAdapterAssets(
         `Canonical core methodology asset is missing: ${mapping.sourceLogicalPath}`,
       );
     }
+    payloadByTargetPath.set(mapping.targetPath, payload);
+    expectations.push({
+      relativePath: mapping.targetPath,
+      kind: "adapter-asset",
+      expectedContent: payload,
+    });
+  }
+  const inventory = buildManagedFileInventory(expectations);
 
-    const outcome = await applyMapping(mapping, payload, options.targetRoot);
-    if (outcome === "written") {
+  // 2. Resolve every conflict by content hash before any write (core policy):
+  //    absent files may be created, clean files stay canonical, and modified
+  //    files require an explicit decision.
+  const conflictReport = await resolveManagedFileConflicts(
+    inventory,
+    stateProvider,
+  );
+  const decisionsByPath = new Map(
+    conflictReport.decisions.map((decision) => [
+      decision.relativePath,
+      decision,
+    ]),
+  );
+  const conflictsByPath = new Map(
+    conflictReport.conflicts.map((conflict) => [
+      conflict.relativePath,
+      conflict,
+    ]),
+  );
+
+  // 3. Apply the decisions in deterministic manifest order.
+  const written: string[] = [];
+  const unchanged: string[] = [];
+  const conflicts: string[] = [];
+  const resolutions: OpenCodeAdapterFileResolution[] = [];
+
+  for (const mapping of OPENCODE_ADAPTER_ASSET_MANIFEST) {
+    const decision = decisionsByPath.get(mapping.targetPath);
+    if (decision === undefined) {
+      throw new Error(
+        `internal error: no conflict decision for managed adapter file ${mapping.targetPath}`,
+      );
+    }
+    const payload = payloadByTargetPath.get(mapping.targetPath);
+    if (payload === undefined) {
+      throw new Error(
+        `internal error: no canonical payload for managed adapter file ${mapping.targetPath}`,
+      );
+    }
+
+    if (decision.action === "create") {
+      await writeCanonicalPayload(
+        join(options.targetRoot, mapping.targetPath),
+        payload,
+      );
       written.push(mapping.targetPath);
-    } else if (outcome === "unchanged") {
+      continue;
+    }
+
+    if (decision.action === "reconcile") {
+      // The observed content hash equals the canonical hash: the file already
+      // carries the exact expected bytes and stays untouched.
       unchanged.push(mapping.targetPath);
+      continue;
+    }
+
+    // requires-confirmation: a user-modified file, never overwritten
+    // silently (safe-initialization "User changes are preserved").
+    const conflict = conflictsByPath.get(mapping.targetPath);
+    if (conflict === undefined) {
+      throw new Error(
+        `internal error: no conflict evidence for modified adapter file ${mapping.targetPath}`,
+      );
+    }
+    if (options.conflictPrompt === undefined) {
+      // Basic flow (task 6.1): report the conflict and preserve the file.
+      conflicts.push(mapping.targetPath);
+      continue;
+    }
+
+    const resolution = await options.conflictPrompt(conflict);
+    if (!OPENCODE_ADAPTER_CONFLICT_RESOLUTIONS.includes(resolution)) {
+      throw new Error(
+        `unknown conflict resolution "${String(resolution)}" for ` +
+          `${mapping.targetPath} (allowed: ` +
+          `${OPENCODE_ADAPTER_CONFLICT_RESOLUTIONS.join(", ")})`,
+      );
+    }
+    resolutions.push({ relativePath: mapping.targetPath, resolution });
+    if (resolution === "overwrite") {
+      await writeCanonicalPayload(
+        join(options.targetRoot, mapping.targetPath),
+        payload,
+      );
+      written.push(mapping.targetPath);
     } else {
+      // "keep" and "skip" both preserve the user-modified file.
       conflicts.push(mapping.targetPath);
     }
   }
@@ -102,5 +246,6 @@ export async function installOpenCodeAdapterAssets(
     written: Object.freeze(written),
     unchanged: Object.freeze(unchanged),
     conflicts: Object.freeze(conflicts),
+    resolutions: Object.freeze(resolutions),
   });
 }
