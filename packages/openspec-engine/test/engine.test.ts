@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   existsSync,
@@ -44,11 +45,12 @@ import {
  * TP-081 and TP-082), scope/context/store delegation (Task 5.3; TP-076 and
  * TP-077), change creation/list/status/instructions delegation (Task 5.4;
  * TP-078 and TP-079), the artifact validation composition (Task 5.5; TP-083
- * through TP-086), and the direct non-destructive backend preparation
- * (Task 5.6; TP-071 through TP-075).
+ * through TP-086), the direct non-destructive backend preparation (Task 5.6;
+ * TP-071 through TP-075), and the archive delegation with preflight and the
+ * single archive operation (Task 5.7; TP-080 primary, TP-089/TP-090/TP-091
+ * related).
  *
- * Archive delegation stays out of scope here; it belongs to the later engine
- * task (5.7). The resolver is exercised both against
+ * The resolver is exercised both against
  * the real installed workspace dependency and against injected resolution
  * mocks so missing/mismatched installs stay hermetic. The execution tests run
  * the real installed binary without any global executable on PATH and
@@ -2667,6 +2669,804 @@ describe("backend preparation (Task 5.6)", () => {
         ).toContain("openspec/schemas/goulart-sdd/schema.yaml");
         // Nothing was written: the whole root is byte-identically untouched.
         expect(snapshotBackendFiles(modifiedRoot)).toEqual(modifiedBefore);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
+/**
+ * One real-shaped `list --changes --json` change entry; the status mirrors
+ * the backend's own derivation (`list.js`: `no-tasks` at zero tasks,
+ * `complete` when every task is done, `in-progress` otherwise).
+ */
+function changeListEntry(
+  name: string,
+  completedTasks: number,
+  totalTasks: number,
+): Record<string, unknown> {
+  return {
+    name,
+    completedTasks,
+    totalTasks,
+    lastModified: "2026-12-18T09:00:00.000Z",
+    status:
+      totalTasks === 0
+        ? "no-tasks"
+        : completedTasks === totalTasks
+          ? "complete"
+          : "in-progress",
+  };
+}
+
+/** A real-shaped `list --changes --json` payload for the archive preflight. */
+function changeListPayload(changes: readonly Record<string, unknown>[]): string {
+  return JSON.stringify({
+    changes,
+    root: { path: "/resolved/scope/root", source: "nearest" },
+  });
+}
+
+/**
+ * The two read-only preflight runs that pass: the change's tasks are
+ * complete and its strict change/delta-spec validation report is valid.
+ */
+function passingArchivePreflightRuns(): ScriptedBackendRun[] {
+  return [
+    { stdout: changeListPayload([changeListEntry("demo-change", 4, 4)]) },
+    { stdout: validationReportPayload(true, []) },
+  ];
+}
+
+/**
+ * The real `archive <change> --yes --json` success payload shape (OpenSpec
+ * 1.13.0 `ArchiveCommand.run`): `{ archive: { change, archivedAs, path,
+ * specsUpdated, totals?, warnings? }, root }`. The backend exposes only the
+ * available spec-sync counts (`totals`) — never an authoritative
+ * synchronized-file list — and omits `totals` outside the spec-sync path.
+ */
+function archiveSuccessPayload(options: {
+  readonly specsUpdated?: boolean;
+  readonly totals?: {
+    added: number;
+    modified: number;
+    removed: number;
+    renamed: number;
+  };
+  readonly warnings?: readonly string[];
+} = {}): string {
+  const archive: Record<string, unknown> = {
+    change: "demo-change",
+    archivedAs: "2026-12-18-demo-change",
+    path: "/resolved/scope/root/openspec/changes/archive/2026-12-18-demo-change",
+    specsUpdated: options.specsUpdated ?? true,
+  };
+  if (options.totals !== undefined) {
+    archive["totals"] = options.totals;
+  }
+  if (options.warnings !== undefined) {
+    archive["warnings"] = [...options.warnings];
+  }
+  return JSON.stringify({
+    archive,
+    root: { path: "/resolved/scope/root", source: "nearest" },
+  });
+}
+
+/**
+ * The real `archive <change> --yes --json` failure payload shape (OpenSpec
+ * 1.13.0 `ArchiveCommand.printJsonFailure`): `{ archive: null, root?,
+ * status: [diagnostics] }` with a non-zero exit code.
+ */
+function archiveFailurePayload(
+  diagnostics: readonly Record<string, unknown>[],
+): string {
+  return JSON.stringify({
+    archive: null,
+    root: { path: "/resolved/scope/root", source: "nearest" },
+    status: diagnostics,
+  });
+}
+
+/** A tasks.md whose every checkbox is complete (the backend counts `- [x]` lines). */
+const COMPLETED_TASKS_FIXTURE = [
+  "# Implementation Tasks",
+  "",
+  "- [x] 1.1 Write the failing test first",
+  "- [x] 1.2 Implement the minimal behavior",
+  "",
+].join("\n");
+
+/**
+ * Scaffolds a real archivable change through the engine under test: a
+ * proposal, a tasks.md with every task complete, and a strictly valid delta
+ * spec for the `demo-capability` capability.
+ */
+async function seedArchivableChange(
+  engine: OpenSpecEngine,
+  rootPath: string,
+  changeName = "demo-change",
+): Promise<void> {
+  const handle = await engine.createChange(
+    { rootPath },
+    changeName,
+    "spec-driven",
+  );
+  writeFileSync(
+    join(handle.changeRoot, "proposal.md"),
+    "# Proposal\n\nWhy: dogfood the archive route end to end.\n",
+  );
+  writeFileSync(join(handle.changeRoot, "tasks.md"), COMPLETED_TASKS_FIXTURE);
+  mkdirSync(join(handle.changeRoot, "specs", "demo-capability"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(handle.changeRoot, "specs", "demo-capability", "spec.md"),
+    STRICTLY_VALID_DELTA_SPEC,
+  );
+}
+
+describe("backend archive delegation (Task 5.7)", () => {
+  it(
+    "delegatesArchiveAndReturnsResult",
+    async () => {
+      // TP-080: after the preflight succeeds, the engine executes the
+      // single OpenSpec archive operation in the resolved scope and returns
+      // the core archive result shape including the available spec-sync
+      // totals — without fabricating a synchronized-file list the backend
+      // does not expose.
+      const workRoot = mkdtempSync(join(tmpdir(), "goulart-engine-archive-"));
+      try {
+        // 1. Scripted: tasks complete and strict validation valid, then the
+        //    single archive operation. The real success payload normalizes
+        //    to the contract-version-1 ArchiveResult; the resolved store id
+        //    is forwarded to every delegated command, including archive.
+        const archiveRun = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          {
+            stdout: archiveSuccessPayload({
+              totals: { added: 2, modified: 1, removed: 0, renamed: 0 },
+              warnings: ["demo-capability - example backend warning"],
+            }),
+          },
+        ]);
+        const result = await new OpenSpecEngine({
+          ports: archiveRun.ports,
+        }).archiveChange(
+          { rootPath: "/resolved/scope/root", storeId: "st-9" },
+          "demo-change",
+        );
+
+        expect(archiveRun.calls).toHaveLength(3);
+        const [listCall, validateCall, archiveCall] = archiveRun.calls;
+        expect(listCall?.command).toBe(process.execPath);
+        expect(listCall?.options.shell).toBe(false);
+        expect(listCall?.options.cwd).toBe("/resolved/scope/root");
+        expect(listCall?.args.slice(1)).toEqual([
+          "list",
+          "--changes",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(validateCall?.args.slice(1)).toEqual([
+          "validate",
+          "demo-change",
+          "--strict",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(archiveCall?.args.slice(1)).toEqual([
+          "archive",
+          "demo-change",
+          "--yes",
+          "--json",
+          "--store",
+          "st-9",
+        ]);
+        expect(result).toEqual({
+          changeName: "demo-change",
+          archivedPath:
+            "/resolved/scope/root/openspec/changes/archive/2026-12-18-demo-change",
+          specSync: {
+            updated: true,
+            totals: { added: 2, modified: 1, removed: 0, renamed: 0 },
+          },
+          completed: true,
+          warnings: ["demo-capability - example backend warning"],
+        });
+        // Only the frozen contract-version-1 keys: no fabricated
+        // synchronized-file list or other invented fields.
+        expect(Object.keys(result).sort()).toEqual([
+          "archivedPath",
+          "changeName",
+          "completed",
+          "specSync",
+          "warnings",
+        ]);
+
+        // 2. Scripted: specs already in sync — `specsUpdated: false` with
+        //    zero totals is a real backend outcome preserved as is; absent
+        //    warnings normalize to the contract's empty list.
+        const inSyncRun = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          {
+            stdout: archiveSuccessPayload({
+              specsUpdated: false,
+              totals: { added: 0, modified: 0, removed: 0, renamed: 0 },
+            }),
+          },
+        ]);
+        const inSync = await new OpenSpecEngine({
+          ports: inSyncRun.ports,
+        }).archiveChange({ rootPath: "/resolved/scope/root" }, "demo-change");
+
+        expect(inSync.specSync).toEqual({
+          updated: false,
+          totals: { added: 0, modified: 0, removed: 0, renamed: 0 },
+        });
+        expect(inSync.warnings).toEqual([]);
+
+        // 3. Scripted: a payload without `totals` (the backend omits it
+        //    outside the spec-sync path) keeps the optional contract field
+        //    absent instead of inventing zeroes.
+        const noTotalsRun = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          { stdout: archiveSuccessPayload({ specsUpdated: false }) },
+        ]);
+        const noTotals = await new OpenSpecEngine({
+          ports: noTotalsRun.ports,
+        }).archiveChange({ rootPath: "/resolved/scope/root" }, "demo-change");
+
+        expect(noTotals.specSync).toEqual({ updated: false });
+        expect(
+          Object.prototype.hasOwnProperty.call(noTotals.specSync, "totals"),
+        ).toBe(false);
+
+        // 4. Invalid scope: NO_SCOPE is reported before any backend
+        //    execution (no backend mutation for an unusable scope request).
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).archiveChange(
+            { rootPath: "   " },
+            "demo-change",
+          ),
+        );
+        expect(invalidError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 5. Archive operation failure: the backend's structured failure
+        //    shape preserves its diagnostics as an operation error.
+        const failureMessage =
+          "Destination already exists: /resolved/scope/root/openspec/changes/archive/2026-12-18-demo-change";
+        const failedRun = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          {
+            stdout: archiveFailurePayload([
+              { severity: "error", code: "archive_error", message: failureMessage },
+            ]),
+            exitCode: 1,
+          },
+        ]);
+        const failure = await captureAsyncError(
+          new OpenSpecEngine({ ports: failedRun.ports }).archiveChange(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+          ),
+        );
+
+        expect(failure).toBeInstanceOf(BackendOperationError);
+        expect((failure as BackendOperationError).details).toMatchObject({
+          operation: "archiveChange",
+          reason: "backend-failure",
+          exitCode: 1,
+        });
+        expect((failure as BackendOperationError).details.diagnostics).toEqual([
+          { severity: "error", code: "archive_error", message: failureMessage },
+        ]);
+
+        // 6. Real integration with the installed backend binary: a
+        //    completed change archives end to end through the engine alone;
+        //    the real archive operation syncs the main specs internally and
+        //    the result carries the real available totals.
+        const realRoot = createTempOpenSpecRoot(workRoot, "archive-real-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        mkdirSync(join(realRoot, "openspec", "specs"), { recursive: true });
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await seedArchivableChange(realEngine, realRoot);
+
+        const realResult = await realEngine.archiveChange(
+          realScope,
+          "demo-change",
+        );
+        expect(realResult.changeName).toBe("demo-change");
+        expect(realResult.completed).toBe(true);
+        expect(realResult.archivedPath).toBeDefined();
+        expect(realResult.archivedPath).toContain(
+          join("openspec", "changes", "archive"),
+        );
+        expect(realResult.archivedPath?.endsWith("-demo-change")).toBe(true);
+        expect(existsSync(realResult.archivedPath as string)).toBe(true);
+        // The change moved out of the active changes set.
+        expect(
+          existsSync(join(realRoot, "openspec", "changes", "demo-change")),
+        ).toBe(false);
+        const remaining = await realEngine.listChanges(realScope);
+        expect(remaining.map((entry) => entry.name)).not.toContain(
+          "demo-change",
+        );
+        // The spec sync really happened inside the archive operation.
+        expect(realResult.specSync.updated).toBe(true);
+        expect(realResult.specSync.totals?.added).toBeGreaterThanOrEqual(1);
+        expect(
+          existsSync(
+            join(realRoot, "openspec", "specs", "demo-capability", "spec.md"),
+          ),
+        ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "blocksArchivePreflight",
+    async () => {
+      // Related coverage for TP-090 at the engine level (the pack-level
+      // mechanical evidence is the release-smoke harness built by Task 8.6):
+      // when tasks are incomplete or strict validation fails, the engine
+      // does not execute the archive operation and reports the blocking
+      // preflight condition before any mutation.
+      const workRoot = mkdtempSync(
+        join(tmpdir(), "goulart-engine-archive-block-"),
+      );
+      try {
+        // 1. Scripted: incomplete tasks block before any mutation. Only the
+        //    read-only task-progress command runs; the archive operation is
+        //    never executed.
+        const incompleteRun = createScriptedBackendRunner([
+          { stdout: changeListPayload([changeListEntry("demo-change", 2, 5)]) },
+          { stdout: validationReportPayload(true, []) },
+          { stdout: archiveSuccessPayload() },
+        ]);
+        const blocked = await captureAsyncError(
+          new OpenSpecEngine({ ports: incompleteRun.ports }).archiveChange(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+          ),
+        );
+
+        expect(blocked).toBeInstanceOf(Error);
+        expect(blocked).toMatchObject({
+          name: "ArchivePreflightBlockedError",
+          code: "ARCHIVE_PREFLIGHT_BLOCKED",
+        });
+        const blockedDetails = (
+          blocked as { details?: Record<string, unknown> }
+        ).details;
+        expect(blockedDetails).toMatchObject({
+          reason: "tasks-incomplete",
+          changeName: "demo-change",
+          completedTasks: 2,
+          totalTasks: 5,
+          incompleteTasks: 3,
+        });
+        expect((blocked as Error).message).toContain("demo-change");
+        expect(incompleteRun.calls).toHaveLength(1);
+        expect(incompleteRun.calls[0]?.args.slice(1)).toEqual([
+          "list",
+          "--changes",
+          "--json",
+        ]);
+        // The blocking preflight never reaches the archive operation.
+        expect(
+          incompleteRun.calls.some((call) => call.args.includes("archive")),
+        ).toBe(false);
+
+        // 2. Scripted: invalid strict validation blocks before any mutation
+        //    and preserves the report's issues (a non-zero exit with a
+        //    valid JSON report is a validation result, not a transport
+        //    failure).
+        const invalidRun = createScriptedBackendRunner([
+          { stdout: changeListPayload([changeListEntry("demo-change", 4, 4)]) },
+          {
+            stdout: validationReportPayload(false, [
+              {
+                level: "ERROR",
+                path: "file",
+                message:
+                  "Change must have at least one delta. No deltas found. Ensure your change has a specs/ directory with capability folders.",
+              },
+            ]),
+            exitCode: 1,
+          },
+          { stdout: archiveSuccessPayload() },
+        ]);
+        const validationBlocked = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidRun.ports }).archiveChange(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+          ),
+        );
+
+        expect(validationBlocked).toMatchObject({
+          name: "ArchivePreflightBlockedError",
+          code: "ARCHIVE_PREFLIGHT_BLOCKED",
+        });
+        const validationDetails = (
+          validationBlocked as { details?: Record<string, unknown> }
+        ).details;
+        expect(validationDetails).toMatchObject({
+          reason: "strict-validation-failed",
+          changeName: "demo-change",
+        });
+        expect(validationDetails?.issues).toEqual([
+          {
+            code: "ERROR",
+            message:
+              "Change must have at least one delta. No deltas found. Ensure your change has a specs/ directory with capability folders.",
+            path: "file",
+          },
+        ]);
+        expect(invalidRun.calls).toHaveLength(2);
+        expect(
+          invalidRun.calls.some((call) => call.args.includes("archive")),
+        ).toBe(false);
+
+        // 3. Scripted: a change not among the backend's active changes
+        //    cannot have its task completion confirmed; the engine blocks
+        //    instead of attempting the archive operation.
+        const notActiveRun = createScriptedBackendRunner([
+          { stdout: changeListPayload([]) },
+          { stdout: validationReportPayload(true, []) },
+          { stdout: archiveSuccessPayload() },
+        ]);
+        const notActiveBlocked = await captureAsyncError(
+          new OpenSpecEngine({ ports: notActiveRun.ports }).archiveChange(
+            { rootPath: "/resolved/scope/root" },
+            "ghost-change",
+          ),
+        );
+
+        expect(notActiveBlocked).toMatchObject({
+          name: "ArchivePreflightBlockedError",
+          code: "ARCHIVE_PREFLIGHT_BLOCKED",
+        });
+        expect(
+          (notActiveBlocked as { details?: Record<string, unknown> }).details,
+        ).toMatchObject({ reason: "change-not-active", changeName: "ghost-change" });
+        expect(notActiveRun.calls).toHaveLength(1);
+        expect(
+          notActiveRun.calls.some((call) => call.args.includes("archive")),
+        ).toBe(false);
+
+        // 4. Invalid scope: NO_SCOPE is reported before any backend
+        //    execution.
+        const invalidScope = createScriptedBackendRunner({ stdout: "{}" });
+        const invalidError = await captureAsyncError(
+          new OpenSpecEngine({ ports: invalidScope.ports }).archiveChange(
+            { rootPath: "" },
+            "demo-change",
+          ),
+        );
+        expect(invalidError).toMatchObject({
+          name: "WorkflowScopeError",
+          code: WORKFLOW_NO_SCOPE_ERROR_CODE,
+        });
+        expect(invalidScope.calls).toHaveLength(0);
+
+        // 5. Preflight command failure: a structured failure of the
+        //    read-only task command preserves the backend diagnostics as an
+        //    operation failure (not a block) and still never reaches the
+        //    archive operation.
+        const listFailureRun = createScriptedBackendRunner({
+          stdout: JSON.stringify({
+            status: [
+              {
+                severity: "error",
+                code: "change_error",
+                message: "Could not read the changes directory.",
+              },
+            ],
+          }),
+          exitCode: 1,
+        });
+        const listFailure = await captureAsyncError(
+          new OpenSpecEngine({ ports: listFailureRun.ports }).archiveChange(
+            { rootPath: "/resolved/scope/root" },
+            "demo-change",
+          ),
+        );
+
+        expect(listFailure).toBeInstanceOf(BackendOperationError);
+        expect((listFailure as BackendOperationError).details).toMatchObject({
+          operation: "archiveChange",
+          reason: "backend-failure",
+          exitCode: 1,
+        });
+        expect(listFailureRun.calls).toHaveLength(1);
+        expect(
+          listFailureRun.calls.some((call) => call.args.includes("archive")),
+        ).toBe(false);
+
+        // 6. Real integration: a change with an unchecked task blocks with
+        //    the real task counters, and the scope is left untouched (the
+        //    change is still active; no archive directory was created).
+        const blockedRoot = createTempOpenSpecRoot(
+          workRoot,
+          "archive-blocked-",
+        );
+        writeFileSync(
+          join(blockedRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const blockedEngine = new OpenSpecEngine();
+        const blockedScope = { rootPath: blockedRoot };
+        const blockedHandle = await blockedEngine.createChange(
+          blockedScope,
+          "demo-change",
+          "spec-driven",
+        );
+        writeFileSync(
+          join(blockedHandle.changeRoot, "tasks.md"),
+          [
+            "# Implementation Tasks",
+            "",
+            "- [x] 1.1 Done task",
+            "- [ ] 1.2 Pending task",
+            "",
+          ].join("\n"),
+        );
+        const realBlocked = await captureAsyncError(
+          blockedEngine.archiveChange(blockedScope, "demo-change"),
+        );
+
+        expect(realBlocked).toMatchObject({
+          name: "ArchivePreflightBlockedError",
+          code: "ARCHIVE_PREFLIGHT_BLOCKED",
+        });
+        expect(
+          (realBlocked as { details?: Record<string, unknown> }).details,
+        ).toMatchObject({
+          reason: "tasks-incomplete",
+          completedTasks: 1,
+          totalTasks: 2,
+          incompleteTasks: 1,
+        });
+        expect(
+          existsSync(join(blockedRoot, "openspec", "changes", "demo-change")),
+        ).toBe(true);
+        // The blocked preflight archived nothing: `new change` creates the
+        // (empty) archive directory itself, and it is still empty.
+        expect(
+          readdirSync(join(blockedRoot, "openspec", "changes", "archive")),
+        ).toEqual([]);
+
+        // 7. Real integration: a change without valid delta specs passes
+        //    the 0/0 task check and blocks on strict validation; the scope
+        //    is left untouched.
+        const invalidRoot = createTempOpenSpecRoot(
+          workRoot,
+          "archive-invalid-",
+        );
+        writeFileSync(
+          join(invalidRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        const invalidEngine = new OpenSpecEngine();
+        const invalidScopeRoot = { rootPath: invalidRoot };
+        await invalidEngine.createChange(
+          invalidScopeRoot,
+          "demo-change",
+          "spec-driven",
+        );
+        const realValidationBlocked = await captureAsyncError(
+          invalidEngine.archiveChange(invalidScopeRoot, "demo-change"),
+        );
+
+        expect(realValidationBlocked).toMatchObject({
+          name: "ArchivePreflightBlockedError",
+          code: "ARCHIVE_PREFLIGHT_BLOCKED",
+        });
+        const realValidationDetails = (
+          realValidationBlocked as { details?: Record<string, unknown> }
+        ).details;
+        expect(realValidationDetails?.reason).toBe("strict-validation-failed");
+        expect(Array.isArray(realValidationDetails?.issues)).toBe(true);
+        expect(
+          (realValidationDetails?.issues as Array<Record<string, unknown>>).some(
+            (issue) => issue.code === "ERROR",
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(join(invalidRoot, "openspec", "changes", "demo-change")),
+        ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "usesSingleArchiveOperation",
+    async () => {
+      // TP-091: when archive completes, the engine reports the archive
+      // output and the available sync totals without invoking a separate
+      // sync command that does not exist: OpenSpec 1.13.0 archive performs
+      // the main-spec synchronization internally.
+      const workRoot = mkdtempSync(
+        join(tmpdir(), "goulart-engine-archive-single-"),
+      );
+      try {
+        // 1. Scripted: the complete command sequence for a successful
+        //    archive is exactly the two read-only preflight commands and
+        //    the single archive operation. No other backend command runs,
+        //    and no command mentions a separate sync operation.
+        const run = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          {
+            stdout: archiveSuccessPayload({
+              totals: { added: 2, modified: 1, removed: 0, renamed: 0 },
+            }),
+          },
+        ]);
+        const result = await new OpenSpecEngine({
+          ports: run.ports,
+        }).archiveChange({ rootPath: "/resolved/scope/root" }, "demo-change");
+
+        expect(run.calls).toHaveLength(3);
+        expect(run.calls.map((call) => call.args.slice(1))).toEqual([
+          ["list", "--changes", "--json"],
+          ["validate", "demo-change", "--strict", "--json"],
+          ["archive", "demo-change", "--yes", "--json"],
+        ]);
+        // There is no separate sync operation to invoke: the engine never
+        // invents one.
+        expect(
+          run.calls.some((call) => call.args.some((arg) => arg === "sync")),
+        ).toBe(false);
+        // The sync facts come from the archive operation's own output.
+        expect(result.specSync).toEqual({
+          updated: true,
+          totals: { added: 2, modified: 1, removed: 0, renamed: 0 },
+        });
+        expect(result.completed).toBe(true);
+
+        // 2. Real integration: the real archive operation synchronizes the
+        //    main specs inside the single operation — afterwards the
+        //    synced main spec exists and the result reports the real
+        //    available totals.
+        const realRoot = createTempOpenSpecRoot(workRoot, "archive-single-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        mkdirSync(join(realRoot, "openspec", "specs"), { recursive: true });
+        const realEngine = new OpenSpecEngine();
+        const realScope = { rootPath: realRoot };
+        await seedArchivableChange(realEngine, realRoot);
+
+        const realResult = await realEngine.archiveChange(
+          realScope,
+          "demo-change",
+        );
+        expect(realResult.completed).toBe(true);
+        expect(realResult.specSync.updated).toBe(true);
+        expect(realResult.specSync.totals).toBeDefined();
+        expect(realResult.specSync.totals?.added).toBeGreaterThanOrEqual(1);
+        expect(
+          existsSync(
+            join(realRoot, "openspec", "specs", "demo-capability", "spec.md"),
+          ),
+        ).toBe(true);
+      } finally {
+        rmSync(workRoot, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "bridgeArchivesWithoutUpstreamSkill",
+    async () => {
+      // Related coverage for TP-089 at the engine level (the complete
+      // installed-runtime E2E evidence is Task 8.9): the archive stage
+      // remains available through the engine-backed bridge alone. The route
+      // depends only on the pinned backend dependency and the scope's own
+      // files — no upstream `openspec-archive-change` skill and no global
+      // openspec executable are involved.
+      const workRoot = mkdtempSync(
+        join(tmpdir(), "goulart-engine-archive-noskill-"),
+      );
+      const emptyBinDir = join(workRoot, "empty-bin");
+      mkdirSync(emptyBinDir);
+      try {
+        // 1. Hermetic: the engine-backed archive route is exactly the
+        //    backend CLI command surface — the task preflight, the
+        //    strict-validation preflight, and the single archive operation.
+        //    Every executed command is an openspec backend command launched
+        //    deterministically; the route resolves no skill and invokes
+        //    nothing else.
+        const run = createScriptedBackendRunner([
+          ...passingArchivePreflightRuns(),
+          {
+            stdout: archiveSuccessPayload({
+              totals: { added: 1, modified: 0, removed: 0, renamed: 0 },
+            }),
+          },
+        ]);
+        const result = await new OpenSpecEngine({
+          ports: run.ports,
+        }).archiveChange({ rootPath: "/resolved/scope/root" }, "demo-change");
+
+        expect(result.completed).toBe(true);
+        expect(run.calls).toHaveLength(3);
+        for (const call of run.calls) {
+          expect(call.command).toBe(process.execPath);
+          expect(call.options.shell).toBe(false);
+          expect(["list", "validate", "archive"]).toContain(call.args[1]);
+        }
+
+        // 2. Real: a temporary OpenSpec root containing only the backend
+        //    files — the engine-backed route's entire dependency — archives
+        //    a completed change with no global openspec executable on PATH
+        //    and no upstream archive skill anywhere in the target.
+        const realRoot = createTempOpenSpecRoot(workRoot, "archive-no-skill-");
+        writeFileSync(
+          join(realRoot, "openspec", "config.yaml"),
+          "schema: spec-driven\n",
+        );
+        mkdirSync(join(realRoot, "openspec", "specs"), { recursive: true });
+        const noGlobalEngine = new OpenSpecEngine({
+          ports: {
+            spawn: (command, args, options) =>
+              spawn(command, args, {
+                ...options,
+                env: { ...options.env, PATH: emptyBinDir },
+              }),
+          },
+        });
+        await seedArchivableChange(noGlobalEngine, realRoot);
+
+        // The target contains only the Goulart runtime's backend files: no
+        // .opencode runtime and no upstream archive skill.
+        expect(existsSync(join(realRoot, ".opencode"))).toBe(false);
+        expect(
+          existsSync(
+            join(realRoot, ".opencode", "skills", "openspec-archive-change"),
+          ),
+        ).toBe(false);
+
+        const realResult = await noGlobalEngine.archiveChange(
+          { rootPath: realRoot },
+          "demo-change",
+        );
+        expect(realResult).toMatchObject({
+          changeName: "demo-change",
+          completed: true,
+        });
+        expect(realResult.archivedPath).toBeDefined();
+        expect(realResult.specSync.updated).toBe(true);
+        expect(
+          existsSync(join(realRoot, "openspec", "changes", "demo-change")),
+        ).toBe(false);
+        expect(
+          existsSync(
+            join(realRoot, "openspec", "specs", "demo-capability", "spec.md"),
+          ),
+        ).toBe(true);
       } finally {
         rmSync(workRoot, { recursive: true, force: true });
       }

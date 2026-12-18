@@ -22,6 +22,7 @@ import {
   type WorkflowScopeInput,
 } from "@goulart-sdd/core";
 import {
+  buildArchiveCommandArgs,
   buildContextCommandArgs,
   buildInstructionsCommandArgs,
   buildListChangesCommandArgs,
@@ -44,6 +45,7 @@ import {
 import {
   buildRepoPlanningHome,
   extractBackendDiagnostics,
+  normalizeArchiveResult,
   normalizeArtifactGraph,
   normalizeArtifactInstructions,
   normalizeBackendProjectConfig,
@@ -57,6 +59,10 @@ import {
   type ArtifactGraphNode,
   type BackendStatusDiagnostic,
 } from "./backend/normalizers.js";
+import {
+  evaluateArchiveTaskPreflight,
+  evaluateArchiveValidationPreflight,
+} from "./backend/preflight.js";
 import { reconcileBackendAssets } from "./backend/preparation.js";
 
 import {
@@ -162,36 +168,14 @@ function composeArtifactReadiness(
  * resolution (Task 5.1), deterministic backend process execution
  * (`./backend/runner.js`, Task 5.2), the scope/context/store delegation
  * (Task 5.3), the change creation/list/status/instructions delegation
- * (Task 5.4), the artifact validation composition (Task 5.5), and the direct
- * non-destructive backend preparation (`./backend/preparation.js`, Task 5.6):
- * each delegated operation runs the corresponding real OpenSpec JSON command
- * in the resolved scope and normalizes the real backend output into the core
- * contract-version-1 payloads without inventing unavailable fields. Archive
- * delegation is implemented by the later engine task (5.7); until then that
- * operation reports a structured unavailable error instead of silently
- * succeeding or falling back to any other backend.
+ * (Task 5.4), the artifact validation composition (Task 5.5), the direct
+ * non-destructive backend preparation (`./backend/preparation.js`, Task 5.6),
+ * and the archive delegation with preflight and the single archive operation
+ * (Task 5.7): each delegated operation runs the corresponding real OpenSpec
+ * JSON command in the resolved scope and normalizes the real backend output
+ * into the core contract-version-1 payloads without inventing unavailable
+ * fields.
  */
-
-/** Stable error code for engine operations not yet implemented. */
-export const ENGINE_OPERATION_UNAVAILABLE_ERROR_CODE =
-  "ENGINE_OPERATION_UNAVAILABLE";
-
-/** Structured error for engine operations scheduled in later engine tasks. */
-export class EngineOperationUnavailableError extends Error {
-  /** Stable machine-readable error code. */
-  readonly code = ENGINE_OPERATION_UNAVAILABLE_ERROR_CODE;
-
-  /** The `WorkflowEngine` method that is not implemented yet. */
-  readonly operation: WorkflowEngineMethod;
-
-  constructor(operation: WorkflowEngineMethod) {
-    super(
-      `The OpenSpec engine operation "${operation}" is not implemented yet and is scheduled in a later engine task.`,
-    );
-    this.name = "EngineOperationUnavailableError";
-    this.operation = operation;
-  }
-}
 
 /** Stable error code for a configured workflow engine that is not implemented. */
 export const UNSUPPORTED_WORKFLOW_ENGINE_ERROR_CODE =
@@ -266,10 +250,6 @@ export class OpenSpecEngine implements WorkflowEngine {
       this.resolvedBackend = resolveBackendDependency(this.backendOptions);
     }
     return this.resolvedBackend;
-  }
-
-  private unavailable(operation: WorkflowEngineMethod): never {
-    throw new EngineOperationUnavailableError(operation);
   }
 
   /**
@@ -782,11 +762,96 @@ export class OpenSpecEngine implements WorkflowEngine {
     };
   }
 
+  /**
+   * Archive a completed change through the single production route (Task
+   * 5.7; TP-080 primary, TP-089/TP-090/TP-091 related).
+   *
+   * Fact (OpenSpec 1.13.0): `openspec archive <change> --yes --json` is the
+   * single archive operation and performs the main-spec synchronization
+   * internally; there is no separate sync command, and the engine never
+   * invokes one. Before passing `--yes`, the preflight enforces the archive
+   * requirements the backend itself skips with `--yes`: complete tasks
+   * (from the same `getTaskProgressForChange` facts `list --changes --json`
+   * reports) and a successful strict change/delta-spec validation. A
+   * non-zero exit with a valid JSON validation report is a validation
+   * result here, not a transport failure. A blocked preflight reports the
+   * blocking condition and executes no archive operation; the archive result
+   * normalizes the backend's real output into the contract-version-1
+   * `ArchiveResult` with the available spec-sync totals and no fabricated
+   * synchronized-file list.
+   *
+   * @throws {WorkflowScopeError} (NO_SCOPE) when the scope is invalid.
+   * @throws {ArchivePreflightBlockedError} when the preflight blocks: tasks
+   *   incomplete, strict validation invalid, or the change is not active.
+   *   The archive operation is not executed and no mutation occurs.
+   * @throws {BackendOperationError} when a preflight or the archive command
+   *   fails or its payload cannot be normalized; structured backend
+   *   diagnostics are preserved.
+   * @throws {BackendTransportError} when the backend process cannot run.
+   */
   async archiveChange(
-    _scope: WorkflowScope,
-    _changeName: string,
+    scope: WorkflowScope,
+    changeName: string,
   ): Promise<ArchiveResult> {
-    return this.unavailable("archiveChange");
+    assertWorkflowScope(scope);
+
+    // 1. Preflight (read-only): task completion from the real change list.
+    //    With `--yes` the backend no longer blocks on incomplete tasks, so
+    //    the isolated preflight evaluation is the enforcement point.
+    const listRun = await this.runDelegatedJson(
+      buildListChangesCommandArgs(scope.storeId),
+      scope.rootPath,
+    );
+    const summaries = normalizeChangeSummaries(listRun.json);
+    if (summaries === null) {
+      throw this.buildDelegatedFailure("archiveChange", listRun, false, {
+        scope,
+        changeName,
+      });
+    }
+    const taskBlock = evaluateArchiveTaskPreflight(summaries, changeName);
+    if (taskBlock !== null) {
+      throw taskBlock;
+    }
+
+    // 2. Preflight (read-only): strict change/delta-spec validation. A
+    //    non-zero exit with a valid JSON report is already a validation
+    //    result; only payloads that are not a validation report for this
+    //    change fail the operation.
+    const validateRun = await this.runDelegatedJson(
+      buildValidateCommandArgs(changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const report = normalizeValidationReportItem(validateRun.json, changeName);
+    if (report === null) {
+      throw this.buildDelegatedFailure("archiveChange", validateRun, false, {
+        scope,
+        changeName,
+      });
+    }
+    const validationBlock = evaluateArchiveValidationPreflight(
+      report,
+      changeName,
+    );
+    if (validationBlock !== null) {
+      throw validationBlock;
+    }
+
+    // 3. The single archive operation: OpenSpec performs the spec
+    //    synchronization internally, so no separate sync command exists or
+    //    runs.
+    const archiveRun = await this.runDelegatedJson(
+      buildArchiveCommandArgs(changeName, scope.storeId),
+      scope.rootPath,
+    );
+    const result = normalizeArchiveResult(archiveRun.json);
+    if (result !== null) {
+      return result;
+    }
+    throw this.buildDelegatedFailure("archiveChange", archiveRun, false, {
+      scope,
+      changeName,
+    });
   }
 }
 

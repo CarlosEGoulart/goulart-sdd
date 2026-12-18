@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type {
   ActionContext,
+  ArchiveResult,
   ArtifactDependency,
   ArtifactInstructions,
   ArtifactPathEntry,
@@ -11,6 +12,7 @@ import type {
   ChangeSummary,
   ChangeTaskStatus,
   PlanningHome,
+  SpecSyncTotals,
   StoreSummary,
   ValidationIssue,
 } from "@goulart-sdd/core";
@@ -783,4 +785,86 @@ export function normalizeSchemaValidationReport(
   }
 
   return Object.freeze({ valid, issues: Object.freeze(issues) });
+}
+
+/**
+ * Normalize the real `archive <change> --yes --json` success payload into the
+ * core contract-version-1 `ArchiveResult` (Task 5.7).
+ *
+ * Fact (OpenSpec 1.13.0 `ArchiveCommand.run`): the success payload is
+ * `{ archive: { change, archivedAs, path, specsUpdated, totals?, warnings? },
+ * root }`. Archive performs the main-spec synchronization internally and
+ * exposes only the available sync counts (`totals`: added/modified/removed/
+ * renamed) — it does not expose an authoritative synchronized-file list, so
+ * the normalized result never fabricates one. `totals` is present whenever
+ * the spec-sync path ran (the engine never passes `--skip-specs`) and may be
+ * all zeroes when the specs were already in sync; when the backend omits it,
+ * the optional contract field stays absent. `archivedAs` (the date-prefixed
+ * archive folder name) and the payload `root` are not part of contract
+ * version 1 and are not mapped. `completed` is `true`: the backend returns
+ * this result only after the change was moved into the archive. Returns
+ * `null` when the payload is not an archive success shape (for example the
+ * `{ archive: null, status: [...] }` failure shape), so the caller can
+ * classify the failure.
+ */
+export function normalizeArchiveResult(payload: unknown): ArchiveResult | null {
+  if (!isRecord(payload)) {
+    return null;
+  }
+  const archive = payload["archive"];
+  if (!isRecord(archive)) {
+    return null;
+  }
+  const changeName = optionalString(archive["change"]);
+  const archivedPath = optionalString(archive["path"]);
+  const specsUpdated = archive["specsUpdated"];
+  if (
+    changeName === undefined ||
+    archivedPath === undefined ||
+    typeof specsUpdated !== "boolean"
+  ) {
+    return null;
+  }
+
+  let totals: SpecSyncTotals | undefined;
+  const rawTotals = archive["totals"];
+  if (rawTotals !== undefined) {
+    if (!isRecord(rawTotals)) {
+      return null;
+    }
+    const added = nonNegativeInteger(rawTotals["added"]);
+    const modified = nonNegativeInteger(rawTotals["modified"]);
+    const removed = nonNegativeInteger(rawTotals["removed"]);
+    const renamed = nonNegativeInteger(rawTotals["renamed"]);
+    if (
+      added === undefined ||
+      modified === undefined ||
+      removed === undefined ||
+      renamed === undefined
+    ) {
+      return null;
+    }
+    totals = { added, modified, removed, renamed };
+  }
+
+  let warnings: string[] = [];
+  const rawWarnings = archive["warnings"];
+  if (rawWarnings !== undefined) {
+    const parsed = stringArray(rawWarnings);
+    if (parsed === null) {
+      return null;
+    }
+    warnings = parsed;
+  }
+
+  return {
+    changeName,
+    archivedPath,
+    specSync:
+      totals === undefined
+        ? { updated: specsUpdated }
+        : { updated: specsUpdated, totals },
+    completed: true,
+    warnings,
+  };
 }

@@ -122,3 +122,21 @@ export function buildSchemaValidateCommandArgs(
 ): readonly string[] {
   return ["schema", "validate", schemaName, "--json"];
 }
+
+/**
+ * Argument array for `openspec archive <change> --yes --json`, the single
+ * archive operation (Task 5.7), optionally scoped to a store. Fact (OpenSpec
+ * 1.13.0 CLI registration): `archive` accepts `-y/--yes`, `--skip-specs`,
+ * `--no-validate`, `--json`, and `--store <id>`, and it performs the
+ * main-spec synchronization internally — there is no separate sync command,
+ * so none is ever invoked. `--yes` is passed because the Goulart preflight
+ * (task completion plus strict change validation) runs before this command;
+ * with `--yes` the backend itself no longer blocks on incomplete tasks, so
+ * the preflight is the enforcement point.
+ */
+export function buildArchiveCommandArgs(
+  changeName: string,
+  storeId?: string,
+): readonly string[] {
+  return appendStoreFlag(["archive", changeName, "--yes", "--json"], storeId);
+}
