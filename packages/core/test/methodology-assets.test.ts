@@ -106,19 +106,54 @@ describe("canonical methodology assets", () => {
     );
     expect(() => substituteCanonicalAssetVersion(synthetic, "")).toThrow();
 
-    // Canonical payloads currently embed no version token, so version
-    // rendering is byte-stable identity over the canonical payloads.
+    // Task 6.2: the canonical skill payloads embed the version token exactly
+    // in the pinned bridge locator. Rendering through the single centralized
+    // rule resolves the token to the installed adapter version, removes every
+    // token occurrence, and is deterministic; token-free payloads render
+    // byte-identically, keeping the canonical bytes stable.
     const manifest = getCanonicalMethodologyAssets();
     const decoder = new TextDecoder();
+    const skillPaths = canonicalStages.map(
+      (stage) => `methodology/skills/goulart-${stage}/SKILL.md`,
+    );
     for (const [logicalPath, payload] of Object.entries(manifest)) {
-      const rendered = substituteCanonicalAssetVersion(
-        decoder.decode(payload),
-        "0.2.0",
-      );
+      const content = decoder.decode(payload);
+      const first = substituteCanonicalAssetVersion(content, "0.2.0");
+      const second = substituteCanonicalAssetVersion(first, "0.2.0");
       expect(
-        Buffer.from(rendered, "utf8").equals(Buffer.from(payload)),
-        `version rendering changed canonical payload ${logicalPath}`,
-      ).toBe(true);
+        second,
+        `version rendering is not deterministic for ${logicalPath}`,
+      ).toBe(first);
+      if (content.includes(CANONICAL_ASSET_VERSION_TOKEN)) {
+        // The version placeholder lives only in the skill payloads' pinned
+        // bridge locator; rendering pins it to the adapter version.
+        expect(
+          skillPaths.includes(logicalPath),
+          `version token outside skill payloads: ${logicalPath}`,
+        ).toBe(true);
+        expect(first).not.toContain(CANONICAL_ASSET_VERSION_TOKEN);
+        expect(first).toContain("goulart-sdd@0.2.0");
+      } else {
+        expect(
+          Buffer.from(first, "utf8").equals(Buffer.from(payload)),
+          `version rendering changed token-free payload ${logicalPath}`,
+        ).toBe(true);
+      }
+    }
+
+    // Every canonical skill embeds the pinned, non-interactive bridge
+    // locator with the centralized version token.
+    for (const skillPath of skillPaths) {
+      const payload = manifest[skillPath];
+      if (!payload) {
+        throw new Error(`missing canonical skill payload ${skillPath}`);
+      }
+      expect(
+        decoder.decode(payload),
+        `canonical skill ${skillPath} lacks the pinned bridge locator`,
+      ).toContain(
+        `npx --yes goulart-sdd@${CANONICAL_ASSET_VERSION_TOKEN} workflow`,
+      );
     }
   });
 });

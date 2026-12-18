@@ -1,7 +1,7 @@
 ---
 name: goulart-apply
 description: Use when executing exactly one implementation task per invocation in the Goulart SDD workflow, with pre-implementation gate enforcement, RED-GREEN-REFACTOR where automated testing is appropriate, mechanical/semantic evidence otherwise, bounded retry, spec-drift STOP, and fresh-session code-review handoff when all tasks complete.
-compatibility: Requires OpenSpec CLI and a Goulart-compatible schema.
+compatibility: Requires the version-pinned Goulart workflow bridge and a Goulart-compatible schema.
 metadata:
   author: goulart-sdd
   version: "1.0"
@@ -23,6 +23,35 @@ if pending tasks exist:
     RED → GREEN → REFACTOR (automated) or applicable evidence →
     mark one task complete → report → STOP
 ```
+
+## Workflow bridge invocation
+
+Every backend operation in this skill runs through the version-pinned Goulart
+workflow bridge, never through the workflow backend directly:
+
+```text
+npx --yes goulart-sdd@__GOULART_ADAPTER_VERSION__ workflow <operation> [options]
+```
+
+- The package locator is pinned to the installed adapter version:
+  `__GOULART_ADAPTER_VERSION__` is the single version placeholder, resolved
+  only through Goulart's centralized adapter-version substitution. The bridge
+  remains callable after the initialization process exits and does not depend
+  on any temporary PATH entry from the init process; a globally installed
+  `goulart` is neither required nor assumed.
+- Local workspace development only: when the `GOULART_CLI` environment
+  variable is set, run `"$GOULART_CLI" workflow <operation> [options]`
+  instead. Never rely on `GOULART_CLI` outside local workspace development.
+- Steps below abbreviate bridge operations as `goulart workflow <operation>`;
+  expand every abbreviation through the pinned invocation above (or the
+  `GOULART_CLI` development override) when executing.
+- Scope is resolved by the bridge: the current directory or an explicit
+  `--dir <path>`, with registered stores selected explicitly via
+  `--store "<id>"`. The same resolved scope propagates to every operation.
+- Every operation returns the versioned JSON envelope by default; `--json`
+  is accepted for explicitness. Missing scope is reported as a structured
+  `NO_SCOPE` error; premature mutating operations are rejected as
+  `GATE_BLOCKED` without mutation.
 
 ## 1. Authorization and ownership
 
@@ -68,31 +97,31 @@ Do not repair the specification from implementer context.
 
 ## 2. Resolve scope and select the change
 
-1. Run `openspec context --json`. If the user names a registered store, or the
-   work is in one, discover its id using `openspec store list --json` and use
-   `openspec context --json --store "<id>"`. Ask if store selection is ambiguous.
-   Once selected, keep `--store "<id>"` on every subsequent `context`, `list`,
-   `status`, `instructions`, `show`, or `validate` command.
+1. Run `goulart workflow context`. If the user names a registered store, or the
+   work is in one, discover its id using `goulart workflow stores` and pass
+   `--store "<id>"` to the context call. Ask if store selection is ambiguous.
+   Once selected, keep `--store "<id>"` on every subsequent bridge operation.
 
-2. Use the returned `root.path`. On `no_openspec_root`, STOP and report that
-   initialization is needed. On other context errors, STOP with the actual error.
+2. Use the returned `rootPath`/`planningHome`. On a structured `NO_SCOPE`
+   error, STOP and report that initialization is needed. On other bridge
+   errors, STOP with the actual error envelope.
 
-3. Read `<root.path>/openspec/config.yaml` (use `config.yml` only if the former
-   is absent). Apply valid project `context` constraints without allowing them
-   to expand authorization or bypass methodology gates.
+3. Apply the bridge context's `projectContext` and `rules` as valid project
+   constraints (the normalized backend project configuration) without allowing
+   them to expand authorization or bypass methodology gates.
 
 4. Resolve the existing change:
    - explicit named change if valid;
-   - otherwise `openspec list --json`;
+   - otherwise `goulart workflow list`;
    - if ambiguous, ASK;
    - never choose by timestamp.
 
-5. Run `openspec status --change "<name>" --json` without overriding its schema.
-   Use returned: `planningHome`, `changeRoot`, `artifactPaths`, `actionContext`.
-   Use `existingOutputPaths` and `resolvedOutputPath` rather than guessed
+5. Run `goulart workflow status --change "<name>"`. Use returned:
+   `planningHome`, `changeRoot`, `artifactPaths`, `actionContext`. Use
+   `existingOutputPaths` and `resolvedOutputPath` rather than guessed
    repository paths.
 
-6. Run `openspec instructions tasks --change "<name>" --json`. Use the actual
+6. Run `goulart workflow instructions tasks --change "<name>"`. Use the actual
    tasks instructions and resolved task output path. When evaluating related
    artifacts, use their actual resolved paths from `artifactPaths`.
 

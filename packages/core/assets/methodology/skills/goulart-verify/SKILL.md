@@ -1,7 +1,7 @@
 ---
 name: goulart-verify
 description: Use when performing independent final whole-change verification in the Goulart SDD workflow, with prerequisite blocking distinguished from audit failure, two independent review-staleness lineages, full validation audit, and PASS/PASS_WITH_WARNINGS/FAIL decision production.
-compatibility: Requires OpenSpec CLI and a Goulart-compatible schema.
+compatibility: Requires the version-pinned Goulart workflow bridge and a Goulart-compatible schema.
 metadata:
   author: goulart-sdd
   version: "1.0"
@@ -20,6 +20,35 @@ if ANY prerequisite blocked:
 if all prerequisites pass:
     perform audit → write full verify artifact → emit DECISION → STOP
 ```
+
+## Workflow bridge invocation
+
+Every backend operation in this skill runs through the version-pinned Goulart
+workflow bridge, never through the workflow backend directly:
+
+```text
+npx --yes goulart-sdd@__GOULART_ADAPTER_VERSION__ workflow <operation> [options]
+```
+
+- The package locator is pinned to the installed adapter version:
+  `__GOULART_ADAPTER_VERSION__` is the single version placeholder, resolved
+  only through Goulart's centralized adapter-version substitution. The bridge
+  remains callable after the initialization process exits and does not depend
+  on any temporary PATH entry from the init process; a globally installed
+  `goulart` is neither required nor assumed.
+- Local workspace development only: when the `GOULART_CLI` environment
+  variable is set, run `"$GOULART_CLI" workflow <operation> [options]`
+  instead. Never rely on `GOULART_CLI` outside local workspace development.
+- Steps below abbreviate bridge operations as `goulart workflow <operation>`;
+  expand every abbreviation through the pinned invocation above (or the
+  `GOULART_CLI` development override) when executing.
+- Scope is resolved by the bridge: the current directory or an explicit
+  `--dir <path>`, with registered stores selected explicitly via
+  `--store "<id>"`. The same resolved scope propagates to every operation.
+- Every operation returns the versioned JSON envelope by default; `--json`
+  is accepted for explicitness. Missing scope is reported as a structured
+  `NO_SCOPE` error; premature mutating operations are rejected as
+  `GATE_BLOCKED` without mutation.
 
 ## 1. Authorization and ownership
 
@@ -65,30 +94,29 @@ verifier context.
 
 ## 2. Resolve OpenSpec scope / store / change
 
-1. Run `openspec context --json`. If a registered store is selected, discover
-   its id using `openspec store list --json` and use
-   `openspec context --json --store "<id>"`. Ask if store selection is
-   ambiguous. Once selected, keep `--store "<id>"` on every subsequent command.
+1. Run `goulart workflow context`. If a registered store is selected, discover
+   its id using `goulart workflow stores` and pass `--store "<id>"` to the
+   context call. Ask if store selection is ambiguous. Once selected, keep
+   `--store "<id>"` on every subsequent bridge operation.
 
-2. Use the returned `root.path`. On `no_openspec_root`, STOP and report that
-   initialization is needed.
+2. Use the returned `rootPath`/`planningHome`. On a structured `NO_SCOPE`
+   error, STOP and report that initialization is needed.
 
-3. Read `<root.path>/openspec/config.yaml` (or `config.yml`). Project
-   context/constraints constrain verification but MUST NOT expand authorization
-   or bypass gates.
+3. Apply the bridge context's `projectContext` and `rules` (the normalized
+   backend project configuration). Project context/constraints constrain
+   verification but MUST NOT expand authorization or bypass gates.
 
 4. Resolve the change:
    - explicit valid change name if supplied;
-   - otherwise `openspec list --json`;
+   - otherwise `goulart workflow list`;
    - if ambiguous, ASK;
    - never select by timestamp.
 
-5. Run `openspec status --change "<name>" --json` without overriding its
-   schema. Use actual returned values: `planningHome`, `changeRoot`,
-   `artifactPaths`, `actionContext`, `existingOutputPaths`,
-   `resolvedOutputPath`.
+5. Run `goulart workflow status --change "<name>"`. Use actual returned
+   values: `planningHome`, `changeRoot`, `artifactPaths`, `actionContext`,
+   `existingOutputPaths`, `resolvedOutputPath`.
 
-6. Run `openspec instructions verify --change "<name>" --json`. Use the
+6. Run `goulart workflow instructions verify --change "<name>"`. Use the
    ACTUAL resolved verify output path.
 
 7. Confirm the change schema is Goulart-compatible. If incompatible: STOP.

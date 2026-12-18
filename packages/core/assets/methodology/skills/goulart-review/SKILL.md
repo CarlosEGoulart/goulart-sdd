@@ -1,7 +1,7 @@
 ---
 name: goulart-review
 description: Use when performing independent plan review or code review in the Goulart SDD workflow, with stage-specific artifact contracts, fresh-context independence, degraded fallback, findings, verdicts, materiality/staleness, explicit overrides, and bounded round persistence.
-compatibility: Requires OpenSpec CLI and a Goulart-compatible schema.
+compatibility: Requires the version-pinned Goulart workflow bridge and a Goulart-compatible schema.
 metadata:
   author: goulart-sdd
   version: "1.0"
@@ -15,6 +15,35 @@ Two review stages under one reviewer entry point:
 goulart-review plan  → plan-review artifact
 goulart-review code  → code-review artifact
 ```
+
+## Workflow bridge invocation
+
+Every backend operation in this skill runs through the version-pinned Goulart
+workflow bridge, never through the workflow backend directly:
+
+```text
+npx --yes goulart-sdd@__GOULART_ADAPTER_VERSION__ workflow <operation> [options]
+```
+
+- The package locator is pinned to the installed adapter version:
+  `__GOULART_ADAPTER_VERSION__` is the single version placeholder, resolved
+  only through Goulart's centralized adapter-version substitution. The bridge
+  remains callable after the initialization process exits and does not depend
+  on any temporary PATH entry from the init process; a globally installed
+  `goulart` is neither required nor assumed.
+- Local workspace development only: when the `GOULART_CLI` environment
+  variable is set, run `"$GOULART_CLI" workflow <operation> [options]`
+  instead. Never rely on `GOULART_CLI` outside local workspace development.
+- Steps below abbreviate bridge operations as `goulart workflow <operation>`;
+  expand every abbreviation through the pinned invocation above (or the
+  `GOULART_CLI` development override) when executing.
+- Scope is resolved by the bridge: the current directory or an explicit
+  `--dir <path>`, with registered stores selected explicitly via
+  `--store "<id>"`. The same resolved scope propagates to every operation.
+- Every operation returns the versioned JSON envelope by default; `--json`
+  is accepted for explicitness. Missing scope is reported as a structured
+  `NO_SCOPE` error; premature mutating operations are rejected as
+  `GATE_BLOCKED` without mutation.
 
 ## 1. Authorization and ownership
 
@@ -52,11 +81,11 @@ Do NOT infer `plan` merely because plan-review is missing.
 
 ## 3. Change / planning-home resolution
 
-1. Run `openspec context --json`. If the user names a registered store or the work is in one, discover its id using `openspec store list --json` and use `openspec context --json --store "<id>"`. Once selected, keep `--store "<id>"` on every subsequent `context`, `list`, `schemas`, `new change`, `status`, `instructions`, `show`, or `validate` command.
-2. Use the returned `root.path`. On `no_openspec_root`, STOP and report initialization is needed. On other context errors, STOP with the actual error.
-3. Read `<root.path>/openspec/config.yaml`. Apply a valid string `context` field up to 51,200 UTF-8 bytes as project constraints. If absent/invalid, report the limitation.
-4. Resolve the change: use an explicitly named existing change, or an unambiguous existing change identified in conversation. Otherwise run `openspec list --json`. With multiple candidates, ASK. Do not choose by timestamp.
-5. Run `openspec status --change "<name>" --json` without a schema override. Use `planningHome`, `changeRoot`, `artifactPaths`, and `actionContext` as authoritative paths/scope.
+1. Run `goulart workflow context`. If the user names a registered store or the work is in one, discover its id using `goulart workflow stores` and pass `--store "<id>"` to the context call. Once selected, keep `--store "<id>"` on every subsequent bridge operation.
+2. Use the returned `rootPath`/`planningHome`. On a structured `NO_SCOPE` error, STOP and report initialization is needed. On other bridge errors, STOP with the actual error envelope.
+3. Apply the bridge context's `projectContext` and `rules` as project constraints (the normalized backend project configuration; a valid string context up to 51,200 UTF-8 bytes). If absent/invalid, report the limitation.
+4. Resolve the change: use an explicitly named existing change, or an unambiguous existing change identified in conversation. Otherwise run `goulart workflow list`. With multiple candidates, ASK. Do not choose by timestamp.
+5. Run `goulart workflow status --change "<name>"`. Use `planningHome`, `changeRoot`, `artifactPaths`, and `actionContext` as authoritative paths/scope.
 6. Confirm schema compatibility: it must support proposal, specs, design, plan-review, test-plan, tasks, code-review and verify. If incompatible, STOP and report.
 7. When writing the review artifact, use the resolved paths from `artifactPaths` (e.g., `artifactPaths.plan-review.resolvedOutputPath` for plan stage, `artifactPaths.code-review.resolvedOutputPath` for code stage). Do not hardcode repository-relative paths when the CLI resolves a store or alternate planning home.
 
@@ -206,8 +235,8 @@ Required reviewed inputs: proposal, all applicable change specs, design.
 
 Steps:
 
-1. Run `openspec status --change "<name>" --json` for structural evidence.
-2. Run `openspec instructions plan-review --change "<name>" --json` for the current artifact contract.
+1. Run `goulart workflow status --change "<name>"` for structural evidence.
+2. Run `goulart workflow instructions plan-review --change "<name>"` for the current artifact contract.
 3. Read the actual proposal/spec/design contents.
 4. OpenSpec status is NOT enough to prove substantive completeness.
 
@@ -389,7 +418,7 @@ If any implementation task remains pending: STOP. Report exact pending task IDs.
 
 ## 19. Code-review inputs
 
-Use `openspec instructions code-review --change "<name>" --json`.
+Use `goulart workflow instructions code-review --change "<name>"`.
 
 Read: specs, design, tasks, test-plan, implementation diff/state, tests, configuration, other affected source paths as needed.
 
@@ -596,7 +625,7 @@ The skill writes only the appropriate artifact:
 | plan | plan-review.md |
 | code | code-review.md |
 
-Use OpenSpec `openspec instructions "<artifact>" --change "<name>" --json` for current execution guidance. Re-read dependencies from disk.
+Use the bridge `goulart workflow instructions "<artifact>" --change "<name>"` for current execution guidance. Re-read dependencies from disk.
 
 Do not create both review artifacts in one invocation.
 

@@ -11,6 +11,7 @@ import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as core from "@goulart-sdd/core";
 import * as adapter from "@goulart-sdd/opencode-adapter";
+import { reconcileBackendAssets } from "@goulart-sdd/openspec-engine";
 
 const repositoryRoot = process.cwd();
 const adapterRoot = resolve(repositoryRoot, "packages/opencode-adapter");
@@ -28,10 +29,15 @@ const schemaTemplateNames = [
 ] as const;
 
 // Logical core asset paths (relative to packages/core/assets) mapped to the
-// v0.1 bootstrap repository reference mirrors. Task 1.3 establishes the core
-// tree as the canonical source; the mirrors remain reference copies of the
-// bytes that were canonical before the move. Task 6.2 will intentionally
-// revise the canonical payload semantics and this comparison with it.
+// repository reference mirrors under `.opencode/` and `openspec/schemas/`.
+// Task 1.3 established the core tree as the canonical source; task 6.2
+// intentionally revised the canonical payload semantics (version-pinned
+// bridge invocation with the centralized version token), so the mirrors hold
+// the RENDERED canonical bytes — the exact installed payload — and the
+// comparison below renders the canonical payload through the single
+// centralized adapter-version substitution rule (design.md "Persistent bridge
+// invocation after `npx init`": installed and repository-local payloads
+// remain byte-identical).
 const canonicalPayloadMirrors: Readonly<Record<string, string>> = {
   ...Object.fromEntries(
     canonicalStages.map(
@@ -107,6 +113,29 @@ describe("OpenCode adapter installation", () => {
     const first = core.getCanonicalMethodologyAssets();
     const second = core.getCanonicalMethodologyAssets();
 
+    // The published package identity supplies the installed adapter version
+    // used by the centralized substitution rule (task 6.2: the canonical
+    // payloads embed the version token in the pinned bridge locator, and the
+    // installed/repository-local bytes are the rendered payload).
+    const publishedPackage = JSON.parse(
+      await readFile(
+        resolve(repositoryRoot, "packages/cli/package.json"),
+        "utf8",
+      ),
+    ) as { name: string; version: string };
+    expect(publishedPackage.name).toBe("goulart-sdd");
+    const adapterVersion = publishedPackage.version;
+    const decoder = new TextDecoder();
+
+    const renderCanonical = (payload: Uint8Array | undefined): Buffer =>
+      Buffer.from(
+        core.substituteCanonicalAssetVersion(
+          decoder.decode(payload ?? new Uint8Array()),
+          adapterVersion,
+        ),
+        "utf8",
+      );
+
     // Exactly the canonical five commands, five skills, Goulart schema, and
     // schema templates are exposed — no more, no less.
     expect(Object.keys(first).sort()).toEqual(
@@ -120,18 +149,19 @@ describe("OpenCode adapter installation", () => {
       expect(payload, `missing canonical payload ${logicalPath}`).toBeInstanceOf(
         Uint8Array,
       );
-      const payloadBytes = Buffer.from(payload ?? new Uint8Array());
       expect(
-        payloadBytes.length,
+        Buffer.from(payload ?? new Uint8Array()).length,
         `empty canonical payload ${logicalPath}`,
       ).toBeGreaterThan(0);
 
-      // The canonical payload is the established byte content: byte-identical
-      // to the repository reference mirrors (TP-060 core ownership).
+      // The canonical payload is the established byte content: its rendered
+      // form is byte-identical to the repository reference mirrors (TP-060
+      // core ownership), the mirrors being the exact installed payload.
+      const renderedBytes = renderCanonical(payload);
       const mirrorBytes = await readFile(resolve(repositoryRoot, mirrorPath));
       expect(
-        payloadBytes.equals(mirrorBytes),
-        `canonical payload ${logicalPath} drifted from its reference mirror`,
+        renderedBytes.equals(mirrorBytes),
+        `canonical payload ${logicalPath} drifted from its rendered reference mirror`,
       ).toBe(true);
 
       // Byte-by-byte stability across exports of the same canonical source.
@@ -140,7 +170,7 @@ describe("OpenCode adapter installation", () => {
         Uint8Array,
       );
       expect(
-        Buffer.from(repeated ?? new Uint8Array()).equals(mirrorBytes),
+        renderCanonical(repeated).equals(mirrorBytes),
         `canonical payload ${logicalPath} is not byte-stable`,
       ).toBe(true);
     }
@@ -343,6 +373,192 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
       expect(await readFile(join(targetRoot, modifiedTarget), "utf8")).toBe(
         "user-modified\n",
       );
+    });
+  });
+});
+
+/**
+ * Task 6.2 — the installed runtime invokes the workflow backend only through
+ * the version-pinned `goulart workflow` bridge.
+ *
+ * Primary coverage: TP-061 (opencode-adapter "No raw OpenSpec invocation";
+ * also TP-155, workflow-engine "No direct OpenSpec calls in installed
+ * assets") and TP-062 (opencode-adapter "Pinned package invocation").
+ *
+ * The scan installs the complete Goulart runtime instruction surface — the
+ * adapter commands/skills through the adapter installer and the backend
+ * schema/templates through the engine's direct backend preparation — into a
+ * temporary root, then scans every installed command, skill, schema, and
+ * template instruction file. The self-contained archive route and the removal
+ * of upstream `openspec-*`/`opsx-*` dependencies belong to task 6.3 and are
+ * deliberately not exercised here.
+ */
+
+/**
+ * A direct backend CLI invocation: the lowercase backend executable token
+ * followed by horizontal whitespace and an argument. Not invocations — and
+ * therefore not matches — are backend-owned path references (`openspec/...`),
+ * the `.openspec.yaml` marker, hyphenated upstream asset names
+ * (`openspec-*`, `openspec-archive-change`), and the capitalized product name
+ * (`OpenSpec`).
+ */
+const RAW_BACKEND_INVOCATION = /\bopenspec[ \t]+\S/;
+
+/**
+ * The centralized version token is the single version placeholder inside the
+ * pinned, non-interactive package locator embedded by the canonical skill
+ * payloads (design.md "Persistent bridge invocation after `npx init`").
+ */
+const PINNED_BRIDGE_LOCATOR = `npx --yes goulart-sdd@${core.CANONICAL_ASSET_VERSION_TOKEN} workflow`;
+
+function expectedInstalledInstructionFiles(): string[] {
+  return [
+    ...canonicalStages.map((stage) => `.opencode/commands/goulart-${stage}.md`),
+    ...canonicalStages.map(
+      (stage) => `.opencode/skills/goulart-${stage}/SKILL.md`,
+    ),
+    "openspec/schemas/goulart-sdd/schema.yaml",
+    ...schemaTemplateNames.map(
+      (name) => `openspec/schemas/goulart-sdd/templates/${name}`,
+    ),
+  ].sort();
+}
+
+async function listFilesUnder(
+  root: string,
+  prefix: string,
+): Promise<string[]> {
+  const collected: string[] = [];
+  const entries = await readdir(join(root, prefix), { withFileTypes: true });
+  for (const entry of entries) {
+    const relativePath = `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      collected.push(...(await listFilesUnder(root, relativePath)));
+    } else {
+      collected.push(relativePath);
+    }
+  }
+  return collected;
+}
+
+/** Every installed Goulart instruction file under the runtime roots. */
+async function listInstalledInstructionFiles(
+  targetRoot: string,
+): Promise<string[]> {
+  const collected: string[] = [];
+  for (const prefix of [
+    ".opencode/commands",
+    ".opencode/skills",
+    "openspec/schemas",
+  ]) {
+    collected.push(...(await listFilesUnder(targetRoot, prefix)));
+  }
+  return collected.sort();
+}
+
+describe("OpenCode adapter installed runtime bridge boundary (task 6.2)", () => {
+  it("installedRuntimeHasNoRawBackendCalls", async () => {
+    // TP-061 / TP-155: no installed Goulart skill, command, schema, or
+    // template instruction file contains a direct backend CLI invocation.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+      await reconcileBackendAssets({ rootPath: targetRoot });
+
+      // The complete installed instruction surface: five commands, five
+      // skills, the Goulart schema, and its eight templates — no more, no
+      // less.
+      expect(await listInstalledInstructionFiles(targetRoot)).toEqual(
+        expectedInstalledInstructionFiles(),
+      );
+
+      const violations: string[] = [];
+      for (const relativePath of expectedInstalledInstructionFiles()) {
+        const content = await readFile(
+          join(targetRoot, relativePath),
+          "utf8",
+        );
+        content.split("\n").forEach((line, index) => {
+          if (RAW_BACKEND_INVOCATION.test(line)) {
+            violations.push(`${relativePath}:${index + 1}: ${line.trim()}`);
+          }
+        });
+      }
+      expect(
+        violations,
+        "installed instructions contain raw backend invocations",
+      ).toEqual([]);
+    });
+  });
+
+  it("installedSkillsUsePinnedGoulartPackage", async () => {
+    // TP-062: each installed skill payload uses the adapter version's pinned
+    // Goulart package through the non-interactive package runner and does not
+    // depend on a temporary PATH entry from the init process.
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    const publishedPackage = JSON.parse(
+      await readFile(
+        resolve(repositoryRoot, "packages/cli/package.json"),
+        "utf8",
+      ),
+    ) as { name: string; version: string };
+    expect(publishedPackage.name).toBe("goulart-sdd");
+
+    await withTempTargetRoot(async (targetRoot) => {
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      for (const stage of canonicalStages) {
+        const content = await readFile(
+          join(
+            targetRoot,
+            ".opencode",
+            "skills",
+            `goulart-${stage}`,
+            "SKILL.md",
+          ),
+          "utf8",
+        );
+
+        // The pinned, non-interactive package locator with the centralized
+        // version token.
+        expect(
+          content,
+          `skill goulart-${stage} lacks the pinned bridge locator`,
+        ).toContain(PINNED_BRIDGE_LOCATOR);
+
+        // The local workspace development override is documented.
+        expect(
+          content,
+          `skill goulart-${stage} lacks the GOULART_CLI development override`,
+        ).toContain("GOULART_CLI");
+
+        // No dependence on a temporary PATH entry from the init process: no
+        // PATH manipulation and no direct node_modules/.bin reference.
+        expect(
+          content,
+          `skill goulart-${stage} depends on PATH manipulation`,
+        ).not.toMatch(/PATH=|node_modules\/\.bin/);
+
+        // The single centralized substitution rule renders the token to the
+        // published adapter version: the rendered payload is fully pinned and
+        // token-free.
+        const rendered = core.substituteCanonicalAssetVersion(
+          content,
+          publishedPackage.version,
+        );
+        expect(
+          rendered,
+          `rendered skill goulart-${stage} still contains the version token`,
+        ).not.toContain(core.CANONICAL_ASSET_VERSION_TOKEN);
+        expect(
+          rendered,
+          `rendered skill goulart-${stage} is not pinned to the published version`,
+        ).toContain(
+          `npx --yes goulart-sdd@${publishedPackage.version} workflow`,
+        );
+      }
     });
   });
 });
