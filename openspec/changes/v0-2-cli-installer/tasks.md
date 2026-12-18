@@ -81,7 +81,7 @@
 
 ## 7. Public CLI and Workflow Bridge
 
-- [ ] 7.1 Implement Node compatibility, public help, and version output for the `goulart` command surface. RED: add `packages/cli/test/runtime.test.ts::supportsSupportedNodeRuntime`, `helpShowsInitAndWorkflow`, and `versionPrintsPackageVersion` first and confirm expected failures; GREEN: implement Commander entrypoint and runtime guard; REFACTOR: centralize command metadata; verify the tests pass. Primary coverage: TP-005. Related coverage: TP-001, TP-002, TP-006.
+- [x] 7.1 Implement Node compatibility, public help, and version output for the `goulart` command surface. RED: add `packages/cli/test/runtime.test.ts::supportsSupportedNodeRuntime`, `helpShowsInitAndWorkflow`, and `versionPrintsPackageVersion` first and confirm expected failures; GREEN: implement Commander entrypoint and runtime guard; REFACTOR: centralize command metadata; verify the tests pass. Primary coverage: TP-005. Related coverage: TP-001, TP-002, TP-006.
 
 - [ ] 7.2 Implement actionable stderr errors and exit code 1 for unknown subcommands and missing required input. RED: add `packages/cli/test/runtime.test.ts::unknownCommandExitsWithActionableError` and `missingInputExitsWithActionableError` first and confirm expected failures; GREEN: implement CLI error handling; REFACTOR: centralize error formatting; verify the tests pass. Primary coverage: TP-007. Related coverage: TP-008.
 
