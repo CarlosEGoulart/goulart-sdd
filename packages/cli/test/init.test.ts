@@ -1,23 +1,34 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/index.js";
 import type { InitOrchestrator, InitTarget } from "../src/init.js";
+import type {
+  AgentPrompter,
+  AgentPromptOptions,
+} from "../src/agent-selection.js";
 
 /**
- * `goulart init` target selection and validation contract
- * (goulart-init "init command scaffolds the complete Goulart runtime",
- * TP-026 through TP-028).
+ * `goulart init` target selection, validation, and coding-agent selection
+ * contract (goulart-init "init command scaffolds the complete Goulart
+ * runtime", TP-026 through TP-028; coding-agent-selection "Agent selection
+ * presents supported options", "Auto-detect existing agent configuration",
+ * and "Selected agent is recorded", TP-021 through TP-025).
  *
  * Task 7.5 owns target selection (current directory vs explicit `--dir`)
- * and git repository validation; the initialization steps themselves run
+ * and git repository validation; Task 7.6 owns supported-agent
+ * presentation, unimplemented-agent rejection, OpenCode auto-detection,
+ * the no-default fallback, and propagation of the selected agent to the
+ * configuration seam that Task 7.7 completes into the authoritative
+ * `.goulart/config.yaml` write. The initialization steps themselves run
  * behind the injectable orchestration seam that later init tasks complete.
  * The tests exercise the real CLI runner in-process with injected output
- * capture, an injected current directory, and a recording orchestrator, so
- * they assert observable behavior — target resolution, git-repository
- * validation, actionable rejection errors, and step delegation — without
+ * capture, an injected current directory, a scripted agent prompter, and a
+ * recording orchestrator, so they assert observable behavior — target
+ * resolution, git-repository validation, agent presentation/detection/
+ * rejection, selected-agent propagation, and step delegation — without
  * spawning a process, installing runtime files, or calling process.exit.
  */
 
@@ -34,6 +45,29 @@ class RecordingInitOrchestrator implements InitOrchestrator {
   }
 }
 
+/**
+ * Scripted substitution for the injectable interactive agent-selection
+ * port: it records every presentation the init command offers and returns
+ * the scripted selection (default: the functional OpenCode agent), so the
+ * tests observe selection behavior without a TTY or the real `prompts`
+ * interactive UI.
+ */
+class ScriptedAgentPrompter implements AgentPrompter {
+  /** Every presentation the command offered, in invocation order. */
+  readonly presented: AgentPromptOptions[] = [];
+
+  private readonly selection: string | null;
+
+  constructor(selection: string | null = "opencode") {
+    this.selection = selection;
+  }
+
+  async select(options: AgentPromptOptions): Promise<string | null> {
+    this.presented.push(options);
+    return this.selection;
+  }
+}
+
 const CURRENT_NODE = process.versions.node;
 
 interface CapturedInitRun {
@@ -45,6 +79,7 @@ interface CapturedInitRun {
 interface InitRunDeps {
   readonly cwd?: string;
   readonly orchestrator?: RecordingInitOrchestrator;
+  readonly prompter?: ScriptedAgentPrompter;
 }
 
 async function runInit(
@@ -61,6 +96,10 @@ async function runInit(
     ...(deps.orchestrator === undefined
       ? {}
       : { initOrchestrator: deps.orchestrator }),
+    // The init surface includes the interactive agent-selection step, so
+    // every run injects a deterministic scripted prompter; tests never
+    // reach the real `prompts` interactive UI or the process stdin.
+    initPrompter: deps.prompter ?? new ScriptedAgentPrompter(),
     stdout: (chunk) => {
       stdout += chunk;
     },
@@ -196,5 +235,150 @@ describe("goulart init target selection and validation", () => {
 
     // No initialization step ran for either rejected target.
     expect(orchestrator.targets).toHaveLength(0);
+  });
+
+  describe("coding-agent selection", () => {
+    it("listsOpenCodeAndExperimentalPlaceholders", async () => {
+      // coding-agent-selection "Supported agents listed" (TP-021): the
+      // selection step displays OpenCode as the functional option and the
+      // planned adapters as unimplemented placeholders marked experimental.
+      const repository = await createGitRepository();
+      const orchestrator = new RecordingInitOrchestrator();
+      const prompter = new ScriptedAgentPrompter();
+
+      const run = await runInit(["init"], {
+        cwd: repository,
+        orchestrator,
+        prompter,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      // The functional option is presented as functional.
+      expect(run.stdout).toMatch(/OpenCode\s*\(functional\)/);
+      // Planned agents are presented as experimental placeholders.
+      for (const placeholder of ["Claude Code", "Codex", "Cursor", "Generic"]) {
+        expect(run.stdout).toContain(placeholder);
+        expect(run.stdout).toMatch(
+          new RegExp(`${placeholder}\\s*\\(experimental`),
+        );
+      }
+      // The selection was offered exactly once through the port, with the
+      // full catalog available for the choice.
+      expect(prompter.presented).toHaveLength(1);
+      expect(
+        prompter.presented[0]?.agents.map((agent) => agent.id),
+      ).toContain("opencode");
+    });
+
+    it("rejectsUnimplementedAgent", async () => {
+      // coding-agent-selection "Unimplemented agent selected" (TP-022):
+      // selecting an agent without an installed adapter prints an error
+      // explaining that the agent is not yet supported and exits with code
+      // 1, without running any initialization step.
+      const repository = await createGitRepository();
+      const orchestrator = new RecordingInitOrchestrator();
+      const prompter = new ScriptedAgentPrompter("cursor");
+
+      const run = await runInit(["init"], {
+        cwd: repository,
+        orchestrator,
+        prompter,
+      });
+
+      expect(run.exitCode).toBe(1);
+      // Actionable error in the centralized Task 7.2 CLI error format.
+      expect(run.stderr).toMatch(/^error:/);
+      expect(run.stderr).toContain("cursor");
+      expect(run.stderr).toContain("not yet supported");
+      expect(run.stderr).toContain("goulart --help");
+      // No stack trace leaks to the user.
+      expect(run.stderr).not.toMatch(/\n\s+at\s+/);
+      // The rejected selection never reaches the initialization steps.
+      expect(orchestrator.targets).toHaveLength(0);
+    });
+
+    it("detectsOpencodeAsDefault", async () => {
+      // coding-agent-selection "OpenCode detected" (TP-023): when the
+      // target repository contains a `.opencode/` directory the
+      // initializer suggests OpenCode as the default selection.
+      const repository = await createGitRepository();
+      await mkdir(join(repository, ".opencode"), { recursive: true });
+      const orchestrator = new RecordingInitOrchestrator();
+      const prompter = new ScriptedAgentPrompter();
+
+      const run = await runInit(["init"], {
+        cwd: repository,
+        orchestrator,
+        prompter,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      // The detection signal is reported and OpenCode is suggested as the
+      // default selection.
+      expect(run.stdout).toContain(".opencode");
+      expect(run.stdout).toContain("suggested default");
+      // The selection port receives OpenCode as the suggested default.
+      expect(prompter.presented).toHaveLength(1);
+      expect(prompter.presented[0]?.suggestedAgentId).toBe("opencode");
+      // The suggested default is what the flow resolves to.
+      expect(orchestrator.targets[0]?.agent).toBe("opencode");
+    });
+
+    it("showsFullListWithoutDefault", async () => {
+      // coding-agent-selection "No agent detected" (TP-024): when no
+      // coding agent configuration is found the initializer presents the
+      // full selection list without a default.
+      const repository = await createGitRepository();
+      const orchestrator = new RecordingInitOrchestrator();
+      const prompter = new ScriptedAgentPrompter();
+
+      const run = await runInit(["init"], {
+        cwd: repository,
+        orchestrator,
+        prompter,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      // The full selection list is presented.
+      expect(prompter.presented).toHaveLength(1);
+      expect(prompter.presented[0]?.agents.map((agent) => agent.id)).toEqual([
+        "opencode",
+        "claude-code",
+        "codex",
+        "cursor",
+        "generic",
+      ]);
+      // No agent was detected, so no default is suggested.
+      expect(prompter.presented[0]?.suggestedAgentId).toBeNull();
+      expect(run.stdout).not.toContain("suggested default");
+      expect(run.stdout).toContain("OpenCode");
+      expect(run.stdout).toContain("experimental");
+    });
+
+    it("persistsSelectedAgent", async () => {
+      // coding-agent-selection "Agent persisted" (TP-025): the selected
+      // coding agent is recorded and propagated to the configuration seam
+      // as the `agent` value of the initialization target; Task 7.7
+      // completes the authoritative `.goulart/config.yaml` write from this
+      // propagated selection.
+      const repository = await createGitRepository();
+      const orchestrator = new RecordingInitOrchestrator();
+      const prompter = new ScriptedAgentPrompter("opencode");
+
+      const run = await runInit(["init"], {
+        cwd: repository,
+        orchestrator,
+        prompter,
+      });
+
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      expect(orchestrator.targets).toHaveLength(1);
+      expect(orchestrator.targets[0]?.agent).toBe("opencode");
+      expect(orchestrator.targets[0]?.rootPath).toBe(resolve(repository));
+    });
   });
 });

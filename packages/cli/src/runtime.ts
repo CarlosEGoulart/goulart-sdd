@@ -1,5 +1,9 @@
 import { Command, CommanderError } from "commander";
 import type { WorkflowEngine } from "@goulart-sdd/core";
+import {
+  promptsAgentPrompter,
+  type AgentPrompter,
+} from "./agent-selection.js";
 import { formatCliError } from "./errors.js";
 import {
   buildInitCommand,
@@ -56,6 +60,12 @@ export interface CliRunDeps {
    * substitute a recording orchestrator through this seam.
    */
   readonly initOrchestrator?: InitOrchestrator;
+  /**
+   * Injectable interactive coding-agent selection port used by `goulart
+   * init`. Unspecified prompters fall back to the default `prompts`-backed
+   * selection; tests substitute a scripted prompter through this seam.
+   */
+  readonly initPrompter?: AgentPrompter;
 }
 
 export interface CliRunResult {
@@ -159,6 +169,7 @@ export function createCliProgram(
         },
         cwd: deps.cwd ?? process.cwd(),
         orchestrator: deps.initOrchestrator ?? deferredInitOrchestrator,
+        prompter: deps.initPrompter ?? promptsAgentPrompter,
       });
       continue;
     }

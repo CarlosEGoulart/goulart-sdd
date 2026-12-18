@@ -13,7 +13,7 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   noExternal: [/^@goulart-sdd\//],
-  external: ["@fission-ai/openspec", "commander", "yaml"],
+  external: ["@fission-ai/openspec", "commander", "prompts", "yaml"],
   banner: {
     js: "#!/usr/bin/env node",
   },

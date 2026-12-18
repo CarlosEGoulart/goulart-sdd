@@ -1,6 +1,10 @@
 import { statSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import {
+  selectCodingAgent,
+  type AgentPrompter,
+} from "./agent-selection.js";
 import { formatPlainCliError } from "./errors.js";
 import { isGitRepository } from "./git-repository.js";
 import { INIT_COMMAND_DESCRIPTION } from "./metadata.js";
@@ -11,23 +15,34 @@ import { INIT_COMMAND_DESCRIPTION } from "./metadata.js";
  * Task 7.5 implements target selection and git repository validation: the
  * initialization target is the explicit `--dir` directory or the process
  * current working directory, and both must resolve to an existing directory
- * inside a git repository. A rejected target produces one actionable stderr
- * error through the centralized CLI error formatting and a non-zero exit
- * code, with no initialization step running.
+ * inside a git repository. Task 7.6 adds the coding-agent selection step:
+ * after the target is validated, the supported-agent catalog is presented,
+ * OpenCode is auto-detected from a `.opencode/` directory when present, no
+ * default is suggested when no agent is detected, and an agent without an
+ * installed adapter is rejected with one actionable stderr error and a
+ * non-zero exit code. The selected agent is propagated to the
+ * configuration seam as the `agent` value of the initialization target.
  *
- * The initialization steps themselves live behind an injectable
+ * The remaining initialization steps live behind the injectable
  * orchestration seam: the command validates the target once and delegates
- * the validated target to the orchestrator. Tasks 7.6–7.8 complete the
- * steps (agent selection, authoritative configuration, adapter installation,
- * backend preparation) by extending the default orchestration. The CLI keeps
- * no backend or adapter policy: this module references no concrete workflow
- * backend and installs no adapter or backend files.
+ * the validated target and selected agent to the orchestrator. Tasks
+ * 7.7–7.8 complete the steps (authoritative configuration, adapter
+ * installation, backend preparation) by extending the default
+ * orchestration. The CLI keeps no backend or adapter policy: this module
+ * references no concrete workflow backend and installs no adapter or
+ * backend files.
  */
 
 /** The validated initialization target of one `goulart init` invocation. */
 export interface InitTarget {
   /** Absolute path of the selected git repository directory. */
   readonly rootPath: string;
+  /**
+   * Identifier of the selected coding agent, propagated to the
+   * configuration seam that writes the authoritative `.goulart/config.yaml`
+   * (Task 7.7).
+   */
+  readonly agent: string;
 }
 
 /**
@@ -42,14 +57,15 @@ export interface InitOrchestrator {
 }
 
 /**
- * The default orchestration of this build: target validation is complete
- * and no initialization step is composed yet. Tasks 7.6–7.8 replace this
- * deferred no-op with the agent-selection, configuration, adapter, and
- * backend-preparation steps.
+ * The default orchestration of this build: target validation and
+ * coding-agent selection are complete at the command surface and the
+ * selected agent arrives here through the target. Tasks 7.7–7.8 replace
+ * this deferred no-op with the authoritative configuration, adapter
+ * installation, and backend-preparation steps.
  */
 export const deferredInitOrchestrator: InitOrchestrator = {
   async run(): Promise<void> {
-    // No initialization step is composed in this build yet.
+    // No initialization step beyond agent selection is composed yet.
   },
 };
 
@@ -65,6 +81,8 @@ export interface InitCommandDeps {
   readonly cwd: string;
   /** Orchestration seam for the initialization steps. */
   readonly orchestrator: InitOrchestrator;
+  /** Injectable interactive coding-agent selection port. */
+  readonly prompter: AgentPrompter;
 }
 
 /** Parsed option values of one `goulart init` invocation. */
@@ -75,8 +93,10 @@ interface InitCommandOptions {
 /**
  * Builds the `init` command under `parent`: target selection between the
  * current directory and the explicit `--dir`, git repository validation for
- * both targets, and delegation of the initialization steps to the
- * orchestration seam. The command is created through Commander's command
+ * both targets, coding-agent selection (presentation, auto-detection, and
+ * unimplemented-agent rejection) through the injectable prompter, and
+ * delegation of the initialization steps to the orchestration seam with the
+ * selected agent. The command is created through Commander's command
  * factory so inherited program settings (output configuration and the exit
  * override) propagate to it.
  */
@@ -109,10 +129,30 @@ export function buildInitCommand(
       return;
     }
 
+    // Coding-agent selection runs after target validation and before the
+    // initialization steps: the supported-agent catalog is presented, an
+    // existing `.opencode/` configuration suggests OpenCode as the default,
+    // and an agent without an installed adapter is rejected with one
+    // actionable error. No initialization step runs for a rejected or
+    // cancelled selection.
+    const selection = await selectCodingAgent({
+      rootPath: target,
+      prompter: deps.prompter,
+      stdout: deps.stdout,
+    });
+    if (selection.kind !== "selected") {
+      deps.stderr(formatPlainCliError(selection.message));
+      deps.markFailed();
+      return;
+    }
+
     try {
-      // The validated target is handed to the orchestration seam exactly
-      // once; the initialization steps run there.
-      await deps.orchestrator.run({ rootPath: target });
+      // The validated target and the selected agent are handed to the
+      // orchestration seam exactly once; the initialization steps run there.
+      await deps.orchestrator.run({
+        rootPath: target,
+        agent: selection.agentId,
+      });
     } catch (error) {
       // Initialization step failures are reported as one actionable error
       // without leaking stack frames; later tasks' steps report through
