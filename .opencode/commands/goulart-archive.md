@@ -4,7 +4,7 @@ description: "Goulart SDD archive eligibility gate"
 
 Use the `goulart-archive` skill as the authoritative workflow.
 
-**Archive boundary**: This command authorizes the Goulart archive stage only. It never performs planning, implementation, review, verification, fixes, or archive mechanics independently. All verify-result validation, freshness, human-decision, and upstream-delegation behavior remains in the skill.
+**Archive boundary**: This command authorizes the Goulart archive stage only. It never performs planning, implementation, review, verification, fixes, or archive mechanics independently. All verify-result validation, freshness, human-decision, and bridge-delegation behavior remains in the skill. The installed runtime is self-contained: the archive stage never requires an upstream `openspec-archive-change` skill or `opsx-*` command.
 
 **Input**: Optionally provide a change name or other archive context after `/goulart-archive` (e.g., `/goulart-archive add-auth`). If no arguments were provided, follow the skill's guidance for resolving scope.
 **Provided arguments**: $ARGUMENTS
@@ -13,7 +13,7 @@ Use the `goulart-archive` skill as the authoritative workflow.
 
 1. **Load the goulart-archive skill**
 
-   Load the `goulart-archive` skill and follow it exactly as the authoritative workflow for this invocation. The skill determines whether the verify result is applicable, which decision path applies, and whether to delegate to the upstream OpenSpec archive. Do not independently decide which path applies.
+   Load the `goulart-archive` skill and follow it exactly as the authoritative workflow for this invocation. The skill determines whether the verify result is applicable, which decision path applies, and whether to delegate the archive through the Goulart workflow bridge. Do not independently decide which path applies.
 
 2. **Pass user context to the skill**
 

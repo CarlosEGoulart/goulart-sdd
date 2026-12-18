@@ -562,3 +562,106 @@ describe("OpenCode adapter installed runtime bridge boundary (task 6.2)", () => 
     });
   });
 });
+
+/**
+ * Task 6.3 — the installed runtime is self-contained: no Goulart lifecycle
+ * stage depends on an upstream `openspec-*` skill or `opsx-*` command, and
+ * the archive stage works without the upstream archive skill.
+ *
+ * Primary coverage: TP-063 (opencode-adapter "Adapter runtime is self-contained"
+ * / "Archive dependency absent").
+ *
+ * The checks are asset-based (design.md "Archive delegation"): only the
+ * Goulart runtime is installed into a temporary root, and the installed
+ * instruction bytes are inspected. The engine-side archive route itself is
+ * covered by task 5.7 and the CLI bridge E2E belongs to task 8.9 (TP-089);
+ * neither is exercised here.
+ */
+describe("OpenCode adapter self-contained runtime (task 6.3)", () => {
+  it("archiveDoesNotRequireUpstreamSkill", async () => {
+    expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
+
+    await withTempTargetRoot(async (targetRoot) => {
+      // Install ONLY the Goulart runtime: the five canonical commands and
+      // the five canonical skills, and nothing else.
+      await adapter.installOpenCodeAdapterAssets({ targetRoot });
+
+      // The installed runtime contains only Goulart assets — no upstream
+      // `openspec-*` skill and no `opsx-*` command is installed anywhere.
+      expect(await readdir(join(targetRoot, ".opencode", "commands"))).toEqual(
+        canonicalStages.map((stage) => `goulart-${stage}.md`).sort(),
+      );
+      expect(await readdir(join(targetRoot, ".opencode", "skills"))).toEqual(
+        canonicalStages.map((stage) => `goulart-${stage}`).sort(),
+      );
+
+      // No installed Goulart instruction file may reference an upstream
+      // skill/command asset path: the runtime must remain available without
+      // any upstream asset present.
+      const installedFiles = await listInstalledRelativeFiles(targetRoot);
+      const upstreamPathReferences: string[] = [];
+      for (const relativePath of installedFiles) {
+        const content = await readFile(join(targetRoot, relativePath), "utf8");
+        if (
+          content.includes(".opencode/skills/openspec-") ||
+          content.includes(".opencode/commands/opsx-")
+        ) {
+          upstreamPathReferences.push(relativePath);
+        }
+      }
+      expect(
+        upstreamPathReferences,
+        "installed instructions reference upstream skill/command asset paths",
+      ).toEqual([]);
+
+      const archiveSkill = await readFile(
+        join(targetRoot, ".opencode", "skills", "goulart-archive", "SKILL.md"),
+        "utf8",
+      );
+      const archiveCommand = await readFile(
+        join(targetRoot, ".opencode", "commands", "goulart-archive.md"),
+        "utf8",
+      );
+
+      // The installed archive route does not gate on the existence of the
+      // upstream archive skill ...
+      expect(
+        archiveSkill,
+        "installed archive skill gates on the upstream archive skill path",
+      ).not.toContain(".opencode/skills/openspec-archive-change");
+
+      // ... and does not operationally delegate to it.
+      expect(
+        archiveSkill,
+        "installed archive skill still delegates to the upstream archive skill",
+      ).not.toMatch(/delegat\w*\s+to\s+(the\s+)?upstream/i);
+
+      // The archive command does not describe an upstream archive route.
+      expect(
+        archiveCommand,
+        "installed archive command still references the upstream OpenSpec archive",
+      ).not.toMatch(/upstream OpenSpec archive/i);
+
+      // The archive production route delegates through the version-pinned
+      // Goulart workflow bridge: the single `goulart workflow archive`
+      // operation, which the bridge resolves through WorkflowService to
+      // OpenSpecEngine.archiveChange.
+      expect(
+        archiveSkill,
+        "installed archive skill lacks the bridge archive operation",
+      ).toContain("workflow archive");
+
+      // The raw escape hatch boundary is preserved: the installed archive
+      // skill still documents raw OpenSpec execution as an explicitly
+      // non-compliant escape hatch, not a Goulart lifecycle dependency.
+      expect(
+        archiveSkill,
+        "installed archive skill lost the raw OpenSpec boundary section",
+      ).toContain("Raw OpenSpec boundary");
+      expect(
+        archiveSkill,
+        "installed archive skill lost the raw escape hatch boundary",
+      ).toContain("escape hatch");
+    });
+  });
+});

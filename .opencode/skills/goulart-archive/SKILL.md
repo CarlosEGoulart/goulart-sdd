@@ -1,6 +1,6 @@
 ---
 name: goulart-archive
-description: Use when executing the Goulart SDD archive stage, with verify-result freshness gating, decision routing (PASS/PASS_WITH_WARNINGS/FAIL), human warning disposition enforcement, explicit FAIL-override semantics, upstream delegation, and raw escape hatch preserved but not represented as Goulart-compliant.
+description: Use when executing the Goulart SDD archive stage, with verify-result freshness gating, decision routing (PASS/PASS_WITH_WARNINGS/FAIL), human warning disposition enforcement, explicit FAIL-override semantics, engine-backed bridge delegation, and raw escape hatch preserved but not represented as Goulart-compliant.
 compatibility: Requires the version-pinned Goulart workflow bridge and a Goulart-compatible schema.
 metadata:
   author: goulart-sdd
@@ -19,7 +19,7 @@ goulart-archive consumes an existing verify result. It NEVER performs
 verification. If verification is needed, the human must run goulart-verify
 in a separate invocation.
 
-if PASS + FRESH: delegate to OpenSpec archive
+if PASS + FRESH: delegate archive through the Goulart workflow bridge
 if PASS_WITH_WARNINGS + FRESH: require human warning dispositions → delegate
 if FAIL + FRESH: block unless explicit human override with reason → delegate
 if STALE / UNKNOWN / malformed / missing: STOP → instruct human to re-run
@@ -58,7 +58,10 @@ npx --yes goulart-sdd@0.2.0 workflow <operation> [options]
 ## 1. Authorization and ownership
 
 This is the ARCHIVE context. goulart-archive is the gatekeeper that consumes
-the verify decision and delegates to upstream OpenSpec archive.
+the verify decision and delegates archive through the version-pinned Goulart
+workflow bridge. The installed runtime is self-contained: the archive stage
+never requires an upstream `openspec-archive-change` skill or `opsx-*`
+command.
 
 goulart-archive MUST NOT:
 
@@ -95,7 +98,8 @@ goulart-archive MAY:
 - block archive when verify is stale, unknown, malformed, or contradictory;
 - build an in-invocation archive gate ledger for this invocation only;
 - tell the user what lifecycle action must happen next;
-- delegate to upstream OpenSpec archive after gate satisfaction;
+- delegate archive through the version-pinned Goulart workflow bridge after
+  gate satisfaction;
 - report decision metadata and warnings.
 
 ## 2. Resolve OpenSpec scope / store / change
@@ -254,7 +258,7 @@ STRUCTURAL CONSISTENCY = BLOCKED
 Then:
 
 - do NOT assess archive eligibility as permitted;
-- do NOT invoke upstream archive;
+- do NOT invoke the archive bridge operation;
 - report the exact contradiction;
 - require corrected or re-run verification evidence.
 
@@ -263,7 +267,7 @@ itself.
 
 ### 4e. Unknown or contradictory result
 
-Unknown or contradictory decision result: no upstream delegation. STOP and
+Unknown or contradictory decision result: no archive delegation. STOP and
 report the inconsistency. Require correction of the verify artifact before
 archive can proceed.
 
@@ -322,7 +326,7 @@ Perform conservative semantic comparison.
   → freshness/applicability = UNKNOWN
   → BLOCK
   → no decision routing
-  → no upstream delegation
+  → no archive delegation
   → report the evidence gap
   → instruct the user to re-run `goulart-verify` or provide sufficient
     evidence.
@@ -346,7 +350,7 @@ When the verify artifact records DECISION: PASS:
 - Routing-critical counts validated (section 4b).
 - Freshness is FRESH (section 5, Case A or B).
 - Archive MAY proceed.
-- Delegate to upstream OpenSpec archive (section 11).
+- Delegate archive through the Goulart workflow bridge (section 11).
 
 ## 7. Decision routing — DECISION: PASS_WITH_WARNINGS
 
@@ -409,7 +413,7 @@ dispositions.
 **Step 7d — Delegate:**
 
 After all warnings have a recorded disposition in the in-invocation ledger:
-delegate to upstream OpenSpec archive (section 11).
+delegate archive through the Goulart workflow bridge (section 11).
 
 ## 8. Decision routing — DECISION: FAIL
 
@@ -468,14 +472,19 @@ goulart-archive MUST NOT:
 
 **Step 8d — Delegate:**
 
-After a valid override is recorded in the in-invocation ledger: delegate to
-upstream OpenSpec archive (section 11).
+After a valid override is recorded in the in-invocation ledger: delegate
+archive through the Goulart workflow bridge (section 11).
 
 ## 9. Raw OpenSpec boundary
 
 Raw backend execution (direct use of `/opsx-archive` or the upstream OpenSpec
 archive command) is available as an escape hatch. Users MAY bypass
 goulart-archive and archive a change directly using upstream commands.
+
+The upstream raw commands are development-only escape hatches. They are not
+part of the initialized target runtime, and the Goulart archive stage never
+depends on them: the production route (section 11) runs entirely through the
+version-pinned Goulart workflow bridge.
 
 Raw execution:
 
@@ -502,17 +511,45 @@ The verify decision is permanent. goulart-archive MUST NOT:
 Human override is an exception to the archive gate — not a modification of the
 verify decision itself.
 
-## 11. Delegate to upstream OpenSpec archive
+## 11. Delegate archive through the Goulart workflow bridge
 
-Before delegation, explicitly confirm the upstream archive integration exists:
+The installed Goulart runtime is self-contained: the archive stage has
+exactly one production route and does not require an upstream
+`openspec-archive-change` skill or `opsx-*` command. Do NOT check for, wait
+for, or require any upstream archive skill.
+
+After the verify gate is satisfied (PASS, PASS_WITH_WARNINGS with all
+dispositions recorded in the in-invocation ledger, or FAIL with a valid
+override recorded in the in-invocation ledger), delegate the archive through
+the version-pinned Goulart workflow bridge:
 
 ```text
-.opencode/skills/openspec-archive-change/SKILL.md
+goulart workflow archive --change "<name>" [--store "<id>"]
 ```
 
-If this file is unavailable: STOP. Report that Goulart archive delegation is
-unavailable because the upstream OpenSpec archive skill is missing. Required
-next action: restore, regenerate, or update the OpenSpec integration.
+- Pass the same resolved change name and, when a store was selected, the same
+  `--store "<id>"` used by the preceding operations; the bridge resolves the
+  scope once and propagates it to the operation.
+- The bridge delegates through `WorkflowService` to
+  `OpenSpecEngine.archiveChange` — the single engine-backed production
+  archive route.
+
+The engine performs the archive in two phases:
+
+1. **Archive preflight (read-only).** The engine enforces the Goulart archive
+   gate, complete tasks, and a successful strict change validation before the
+   backend operation runs. A blocked preflight reports the exact blocking
+   condition and the archive operation does NOT execute. Report the block and
+   the required correction; do NOT retry or bypass it inside this invocation.
+2. **One backend archive operation.** The engine executes the single OpenSpec
+   archive operation, which performs the main-spec synchronization
+   internally. There is no separate sync command, and you must NOT invoke or
+   expect one.
+
+The engine returns a structured archive result: the change name, the archived
+path (when reported), the spec-sync outcome with available totals, the
+completion state, and any warnings. Report these actual values; do NOT
+fabricate a synchronized-file list.
 
 goulart-archive MUST NOT:
 
@@ -520,42 +557,22 @@ goulart-archive MUST NOT:
 - move the change manually;
 - recreate spec sync logic;
 - invoke equivalent filesystem operations as a fallback;
+- invoke a separate spec-sync command;
 - modify `opsx-archive`.
-
-After confirming the upstream skill exists and the verify gate is satisfied
-(PASS, PASS_WITH_WARNINGS with all dispositions recorded in the in-invocation
-ledger, or FAIL with valid override recorded in the in-invocation ledger):
-
-Delegate to the upstream `openspec-archive-change` skill. Follow the upstream
-skill's steps exactly — do not modify its behavior.
-
-The upstream skill handles:
-- artifact completion checking (may warn);
-- task completion checking (may warn);
-- delta spec sync assessment;
-- actual archive (move to archive directory);
-- completion summary.
-
-goulart-archive does NOT duplicate or replace any of these upstream checks.
-goulart-archive is ONLY the verify-decision gate. The upstream skill performs
-its own checks independently.
-
-**Store and change context:** pass the resolved store and change context to the
-upstream skill (same `--store` flags, same change name). The upstream skill
-operates on the same change.
 
 ## 12. Reporting
 
 On successful archive delegation:
 
 ```text
-Archive delegated to upstream OpenSpec archive.
+Archive delegated through the Goulart workflow bridge.
 
 Change: <name>
 Verify Decision: <PASS | PASS_WITH_WARNINGS | FAIL>
 Override Recorded: <yes with reason | no>
 Warnings Dispositions: <ACCEPT/DEFER per warning | N/A>
-Upstream archive will complete artifact checks, spec sync, and archive move.
+The engine-backed archive runs the preflight, spec sync, and archive move,
+then returns the structured archive result.
 ```
 
 On archive blocked:
@@ -569,7 +586,7 @@ Blocking Condition: <exact description>
 Next Action: <required human action>
 ```
 
-Do NOT report archive as complete until upstream OpenSpec archive confirms
+Do NOT report archive as complete until the bridge archive operation confirms
 success.
 
 ## 13. Idempotency / existing archive
@@ -624,14 +641,16 @@ encountered failure:
 - freshness assessment (including whether freshness is UNKNOWN);
 - blocking condition (stale verify, unknown freshness, missing verify,
   malformed/inconsistent verify, blocked prerequisites, missing warning
-  dispositions, missing override, missing upstream skill);
+  dispositions, missing override, archive preflight block);
 - exact next human actions.
 
-Do not phrase archive blocking as upstream archive failure.
+Do not phrase archive blocking as an upstream failure: the Goulart archive
+route has no upstream dependency. A preflight block is reported as the engine
+preflight condition it is.
 
 ## 15. Success reporting
 
-On completed archive (upstream confirms success):
+On completed archive (the bridge archive operation confirms success):
 
 - change;
 - schema used;
@@ -639,4 +658,4 @@ On completed archive (upstream confirms success):
 - verify decision consumed;
 - override recorded (if any);
 - warning dispositions (if any);
-- spec sync status (from upstream).
+- spec sync status and available totals (from the bridge archive result).
