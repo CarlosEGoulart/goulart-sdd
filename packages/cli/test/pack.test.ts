@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -406,6 +406,144 @@ describe("CLI packed tarball execution", () => {
     }
     // Fresh-state pack, global install of the tarball (runtime dependency
     // tree), binary execution, and pack verification form one integration
+    // boundary.
+  }, 180_000);
+
+  // TP-053/TP-054 (specs/installation-tests/spec.md, "Packed CLI resolves the
+  // backend dependency"; specs/openspec-engine/spec.md, "OpenSpec dependency is
+  // pinned and installed by npm"): an isolated packed installation without a
+  // global OpenSpec executable resolves the declared
+  // `@fission-ai/openspec@1.13.0` dependency from the runtime module graph and
+  // executes it. The backend is installed by npm as a regular dependency —
+  // never vendored into the tarball — and the engine reports the resolved
+  // backend identity (design.md "OpenSpec backend dependency and version").
+  it("packedCliResolvesInstalledBackendDependency", async () => {
+    const workRoot = await createIsolatedWorkRoot();
+    try {
+      simulateFreshPackageState();
+      const report = packCliTarball(workRoot);
+
+      // The backend is a declared npm dependency, not tarball content.
+      expect(
+        report.files.filter((file) => file.path.includes("@fission-ai")),
+        "the tarball must not vendor the backend dependency",
+      ).toEqual([]);
+
+      const prefix = installTarballIntoIsolatedPrefix(
+        workRoot,
+        packedTarballPath(workRoot, report),
+      );
+
+      // Isolated execution: the prefix bin dir (goulart only) plus a
+      // repository-free PATH. No global OpenSpec executable is reachable, so
+      // any successful backend execution must come from the module-graph
+      // resolution of the declared dependency.
+      const isolatedPath = `${globalPrefixBinDir(prefix)}${delimiter}${repositoryFreePath()}`;
+      const isolatedEnv = { ...process.env, PATH: isolatedPath };
+      expect(
+        existsSync(join(globalPrefixBinDir(prefix), "openspec")),
+        "the isolated prefix must not expose an openspec executable",
+      ).toBe(false);
+      expect(
+        isolatedPath
+          .split(delimiter)
+          .some((dir) => existsSync(join(dir, "openspec"))),
+        "no global openspec executable may be reachable on the isolated PATH",
+      ).toBe(false);
+
+      // The installed tree carries the pinned backend as a regular npm
+      // dependency of the installed package (runtime module graph).
+      const installedPackageDir = globalPrefixPackageDir(prefix);
+      const backendManifestPath = [
+        join(
+          installedPackageDir,
+          "node_modules",
+          "@fission-ai",
+          "openspec",
+          "package.json",
+        ),
+        join(
+          prefix,
+          "lib",
+          "node_modules",
+          "@fission-ai",
+          "openspec",
+          "package.json",
+        ),
+      ].find((candidate) => existsSync(candidate));
+      expect(
+        backendManifestPath,
+        "the isolated install must carry the backend dependency tree",
+      ).toBeDefined();
+      const backendManifest =
+        backendManifestPath === undefined
+          ? undefined
+          : await readJson(backendManifestPath);
+      expect(backendManifest).toMatchObject({
+        name: "@fission-ai/openspec",
+        version: "1.13.0",
+      });
+
+      // Backend-dependent operation: initialize a fresh git repository — the
+      // backend preparation executes the resolved dependency's schema
+      // validation — then the workflow context envelope reports the resolved
+      // backend identity from the installed dependency.
+      const repo = join(workRoot, "repo");
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q", "."], {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: "pipe",
+        env: isolatedEnv,
+      });
+
+      const initOutput = execFileSync(
+        "goulart",
+        ["init", "--agent", "opencode", "--dir", repo],
+        {
+          cwd: workRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+          env: isolatedEnv,
+        },
+      );
+      expect(initOutput).toContain("Initialized Goulart SDD");
+
+      const contextOutput = execFileSync(
+        "goulart",
+        ["workflow", "context", "--dir", repo],
+        {
+          cwd: workRoot,
+          encoding: "utf8",
+          stdio: "pipe",
+          env: isolatedEnv,
+        },
+      );
+      const context = JSON.parse(contextOutput) as {
+        contractVersion: number;
+        operation: string;
+        ok: boolean;
+        data: {
+          rootPath: string;
+          backend: { name: string; version: string };
+        };
+      };
+      expect(context.ok).toBe(true);
+      expect(context.operation).toBe("context");
+      // The engine reports the resolved, version-verified backend identity:
+      // proof the declared dependency was resolved and executed without any
+      // global executable.
+      expect(context.data.backend).toEqual({
+        name: "openspec",
+        version: "1.13.0",
+      });
+      expect(resolve(context.data.rootPath)).toBe(resolve(repo));
+    } finally {
+      ensureCliBuildOutput();
+      await removeIsolatedWorkRoot(workRoot);
+    }
+    // Fresh-state pack, isolated global install of the tarball (runtime
+    // dependency tree), and backend-dependent execution form one integration
     // boundary.
   }, 180_000);
 
