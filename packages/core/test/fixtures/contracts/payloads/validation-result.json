@@ -1,0 +1,13 @@
+{
+  "changeName": "v0-2-cli-installer",
+  "artifactId": "specs",
+  "artifactReady": true,
+  "deltaSpecsValid": false,
+  "issues": [
+    {
+      "code": "DELTA_SPEC_MISSING_REQUIREMENT",
+      "message": "Delta spec 'workflow-engine' has no requirements.",
+      "path": "openspec/changes/v0-2-cli-installer/specs/workflow-engine/spec.md"
+    }
+  ]
+}

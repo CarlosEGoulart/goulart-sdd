@@ -1,0 +1,18 @@
+{
+  "changeName": "v0-2-cli-installer",
+  "stage": "implementation",
+  "allowedActions": ["apply"],
+  "unresolvedGates": [
+    {
+      "id": "TASKS_PENDING",
+      "message": "49 implementation tasks remain pending.",
+      "evidencePath": "openspec/changes/v0-2-cli-installer/tasks.md"
+    }
+  ],
+  "evidence": {
+    "completedTasks": 3,
+    "totalTasks": 52,
+    "planReviewVerdict": "APPROVE",
+    "verifyDecision": null
+  }
+}
