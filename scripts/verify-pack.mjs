@@ -12,6 +12,11 @@
 // - the bundled CLI entry point and every canonical runtime asset are
 //   present (core-owned methodology payloads, backend schema/templates,
 //   and the adapter-owned OpenCode asset manifest);
+// - every packaged canonical asset is version-rendered: no unresolved
+//   adapter-version token survives into the tarball, and every canonical
+//   skill payload carries the version-pinned bridge locator for the
+//   published package version (task 8.5 pinning correction; design.md
+//   "Package and release contract" build-time embedding);
 // - no workspace source, test, `node_modules`, or unpublished
 //   `@goulart-sdd/*` workspace package content leaked into the tarball;
 // - the packed manifest declares the pinned backend dependency
@@ -36,6 +41,8 @@ import { gunzipSync } from "node:zlib";
 import {
   BACKEND_DEPENDENCY_NAME,
   BACKEND_DEPENDENCY_VERSION,
+  PACK_ASSET_ROOT_PREFIX,
+  PACK_ASSET_STAGES,
   PACK_BIN_COMMAND,
   PACK_BIN_ENTRY,
   PACK_FILES_ALLOW_LIST,
@@ -44,6 +51,7 @@ import {
   PACK_PACKAGE_VERSION,
   expectedPackAssetFiles,
 } from "./pack-asset-manifest.mjs";
+import { CANONICAL_ASSET_VERSION_TOKEN } from "./canonical-asset-rendering.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -157,6 +165,38 @@ function inspectTarball(tarballPath, report) {
   }
   if (!paths.includes(PACK_BIN_ENTRY)) {
     violations.push(`missing bundled CLI entry point: ${PACK_BIN_ENTRY}`);
+  }
+
+  // 2b. Version-rendered canonical assets: the packaged payload carries the
+  //     build-time embedded published version (design.md "Package and release
+  //     contract"), so no unresolved adapter-version token may survive into
+  //     the tarball, and every canonical skill payload must carry the
+  //     version-pinned bridge locator for exactly this package version
+  //     (task 8.5 pinning correction; specs/opencode-adapter "Installed
+  //     skills use a persistent pinned bridge invocation").
+  const pinnedLocator = `npx --yes ${PACK_PACKAGE_NAME}@${PACK_PACKAGE_VERSION} workflow`;
+  for (const entry of fileEntries) {
+    if (!entry.packageRootPath.startsWith(PACK_ASSET_ROOT_PREFIX)) {
+      continue;
+    }
+    const content = tar
+      .subarray(entry.dataOffset, entry.dataOffset + entry.size)
+      .toString("utf8");
+    if (content.includes(CANONICAL_ASSET_VERSION_TOKEN)) {
+      violations.push(
+        `packaged asset retains the unresolved adapter-version token: ` +
+          entry.packageRootPath,
+      );
+    }
+    for (const stage of PACK_ASSET_STAGES) {
+      const skillPath = `${PACK_ASSET_ROOT_PREFIX}methodology/skills/goulart-${stage}/SKILL.md`;
+      if (entry.packageRootPath === skillPath && !content.includes(pinnedLocator)) {
+        violations.push(
+          `packaged skill asset lacks the version-pinned bridge locator ` +
+            `"${pinnedLocator}": ${skillPath}`,
+        );
+      }
+    }
   }
 
   // 3. No workspace leakage and no separately published workspace packages.
@@ -298,6 +338,9 @@ function reportSuccess(sourceDescription, fileCount) {
   console.log(`verify-pack:   entry point: ${PACK_BIN_ENTRY} present`);
   console.log(
     `verify-pack:   runtime assets: ${String(assetCount)}/${String(assetCount)} present within the explicit allow-list`,
+  );
+  console.log(
+    `verify-pack:   canonical assets: version token rendered; pinned bridge locator present`,
   );
   console.log(
     `verify-pack:   backend dependency: ${BACKEND_DEPENDENCY_NAME}@${BACKEND_DEPENDENCY_VERSION} declared exactly`,

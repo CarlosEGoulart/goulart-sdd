@@ -75,6 +75,44 @@ const methodologyDirectoryNames = new Set([
   "templates",
 ]);
 
+// The published package identity supplies the installed adapter version used
+// by the single centralized substitution rule: the installed payload is the
+// RENDERED canonical payload — the `__GOULART_ADAPTER_VERSION__` token
+// embedded by the canonical skill payloads resolves to the published version,
+// so installed bytes are version-pinned and byte-identical to the repository
+// rendered mirrors above (task 6.2 correction: the spec requires the installed
+// payload to use the adapter version's pinned package, opencode-adapter
+// "Installed skills use a persistent pinned bridge invocation").
+const canonicalPayloadDecoder = new TextDecoder();
+
+async function readPublishedAdapterVersion(): Promise<string> {
+  const publishedPackage = JSON.parse(
+    await readFile(
+      resolve(repositoryRoot, "packages/cli/package.json"),
+      "utf8",
+    ),
+  ) as { name: string; version: string };
+  expect(publishedPackage.name).toBe("goulart-sdd");
+  return publishedPackage.version;
+}
+
+/**
+ * Renders one canonical payload through the single centralized
+ * adapter-version substitution rule (the exact installed payload).
+ */
+function renderCanonicalPayload(
+  payload: Uint8Array,
+  adapterVersion: string,
+): Buffer {
+  return Buffer.from(
+    core.substituteCanonicalAssetVersion(
+      canonicalPayloadDecoder.decode(payload),
+      adapterVersion,
+    ),
+    "utf8",
+  );
+}
+
 function isMethodologyFileName(name: string): boolean {
   return name === "SKILL.md" || /^goulart-.*\.md$/.test(name);
 }
@@ -118,24 +156,10 @@ describe("OpenCode adapter installation", () => {
     // used by the centralized substitution rule (task 6.2: the canonical
     // payloads embed the version token in the pinned bridge locator, and the
     // installed/repository-local bytes are the rendered payload).
-    const publishedPackage = JSON.parse(
-      await readFile(
-        resolve(repositoryRoot, "packages/cli/package.json"),
-        "utf8",
-      ),
-    ) as { name: string; version: string };
-    expect(publishedPackage.name).toBe("goulart-sdd");
-    const adapterVersion = publishedPackage.version;
-    const decoder = new TextDecoder();
+    const adapterVersion = await readPublishedAdapterVersion();
 
     const renderCanonical = (payload: Uint8Array | undefined): Buffer =>
-      Buffer.from(
-        core.substituteCanonicalAssetVersion(
-          decoder.decode(payload ?? new Uint8Array()),
-          adapterVersion,
-        ),
-        "utf8",
-      );
+      renderCanonicalPayload(payload ?? new Uint8Array(), adapterVersion);
 
     // Exactly the canonical five commands, five skills, Goulart schema, and
     // schema templates are exposed — no more, no less.
@@ -224,10 +248,13 @@ async function listInstalledRelativeFiles(
 describe("OpenCode adapter native asset installation (task 6.1)", () => {
   it("installsAllGoulartCommands", async () => {
     // TP-058: `.opencode/commands/` contains the five Goulart commands, each
-    // byte-identical to its canonical core payload.
+    // byte-identical to its canonical core payload rendered through the
+    // single centralized adapter-version substitution (the installed payload
+    // is the rendered canonical payload).
     expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
 
     const canonical = core.getCanonicalMethodologyAssets();
+    const adapterVersion = await readPublishedAdapterVersion();
 
     await withTempTargetRoot(async (targetRoot) => {
       await adapter.installOpenCodeAdapterAssets({ targetRoot });
@@ -249,8 +276,10 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
           join(commandsDirectory, `goulart-${stage}.md`),
         );
         expect(
-          installedBytes.equals(Buffer.from(payload ?? new Uint8Array())),
-          `installed command goulart-${stage}.md is not byte-identical to the canonical core payload`,
+          installedBytes.equals(
+            renderCanonicalPayload(payload ?? new Uint8Array(), adapterVersion),
+          ),
+          `installed command goulart-${stage}.md is not byte-identical to the rendered canonical core payload`,
         ).toBe(true);
       }
     });
@@ -258,10 +287,13 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
 
   it("installsAllGoulartSkills", async () => {
     // TP-059: `.opencode/skills/` contains the five Goulart skill directories,
-    // each containing SKILL.md byte-identical to its canonical core payload.
+    // each containing SKILL.md byte-identical to its canonical core payload
+    // rendered through the single centralized adapter-version substitution
+    // (the installed payload is the rendered canonical payload).
     expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
 
     const canonical = core.getCanonicalMethodologyAssets();
+    const adapterVersion = await readPublishedAdapterVersion();
 
     await withTempTargetRoot(async (targetRoot) => {
       await adapter.installOpenCodeAdapterAssets({ targetRoot });
@@ -288,8 +320,10 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
         expect(await readdir(skillDirectory)).toEqual(["SKILL.md"]);
         const installedBytes = await readFile(join(skillDirectory, "SKILL.md"));
         expect(
-          installedBytes.equals(Buffer.from(payload ?? new Uint8Array())),
-          `installed skill goulart-${stage}/SKILL.md is not byte-identical to the canonical core payload`,
+          installedBytes.equals(
+            renderCanonicalPayload(payload ?? new Uint8Array(), adapterVersion),
+          ),
+          `installed skill goulart-${stage}/SKILL.md is not byte-identical to the rendered canonical core payload`,
         ).toBe(true);
       }
     });
@@ -405,13 +439,6 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
  */
 const RAW_BACKEND_INVOCATION = /\bopenspec[ \t]+\S/;
 
-/**
- * The centralized version token is the single version placeholder inside the
- * pinned, non-interactive package locator embedded by the canonical skill
- * payloads (design.md "Persistent bridge invocation after `npx init`").
- */
-const PINNED_BRIDGE_LOCATOR = `npx --yes goulart-sdd@${core.CANONICAL_ASSET_VERSION_TOKEN} workflow`;
-
 function expectedInstalledInstructionFiles(): string[] {
   return [
     ...canonicalStages.map((stage) => `.opencode/commands/goulart-${stage}.md`),
@@ -496,16 +523,16 @@ describe("OpenCode adapter installed runtime bridge boundary (task 6.2)", () => 
   it("installedSkillsUsePinnedGoulartPackage", async () => {
     // TP-062: each installed skill payload uses the adapter version's pinned
     // Goulart package through the non-interactive package runner and does not
-    // depend on a temporary PATH entry from the init process.
+    // depend on a temporary PATH entry from the init process. The assertions
+    // evaluate the REAL installed output (task 6.2 correction): the installed
+    // payload is the rendered canonical payload — the pinned locator carries
+    // the published adapter version and no unresolved version token remains
+    // (opencode-adapter "Installed skills use a persistent pinned bridge
+    // invocation"; design.md "Persistent bridge invocation after `npx init`").
     expect(typeof adapter.installOpenCodeAdapterAssets).toBe("function");
 
-    const publishedPackage = JSON.parse(
-      await readFile(
-        resolve(repositoryRoot, "packages/cli/package.json"),
-        "utf8",
-      ),
-    ) as { name: string; version: string };
-    expect(publishedPackage.name).toBe("goulart-sdd");
+    const adapterVersion = await readPublishedAdapterVersion();
+    const pinnedBridgeLocator = `npx --yes goulart-sdd@${adapterVersion} workflow`;
 
     await withTempTargetRoot(async (targetRoot) => {
       await adapter.installOpenCodeAdapterAssets({ targetRoot });
@@ -522,12 +549,20 @@ describe("OpenCode adapter installed runtime bridge boundary (task 6.2)", () => 
           "utf8",
         );
 
-        // The pinned, non-interactive package locator with the centralized
-        // version token.
+        // The installed skill payload is version-pinned: the pinned,
+        // non-interactive package locator carries the published adapter
+        // version.
         expect(
           content,
-          `skill goulart-${stage} lacks the pinned bridge locator`,
-        ).toContain(PINNED_BRIDGE_LOCATOR);
+          `skill goulart-${stage} lacks the version-pinned bridge locator`,
+        ).toContain(pinnedBridgeLocator);
+
+        // No unresolved adapter-version token survives into the installed
+        // payload: the locator is resolvable by the package runner.
+        expect(
+          content,
+          `skill goulart-${stage} retains the unresolved version token`,
+        ).not.toContain(core.CANONICAL_ASSET_VERSION_TOKEN);
 
         // The local workspace development override is documented.
         expect(
@@ -541,24 +576,6 @@ describe("OpenCode adapter installed runtime bridge boundary (task 6.2)", () => 
           content,
           `skill goulart-${stage} depends on PATH manipulation`,
         ).not.toMatch(/PATH=|node_modules\/\.bin/);
-
-        // The single centralized substitution rule renders the token to the
-        // published adapter version: the rendered payload is fully pinned and
-        // token-free.
-        const rendered = core.substituteCanonicalAssetVersion(
-          content,
-          publishedPackage.version,
-        );
-        expect(
-          rendered,
-          `rendered skill goulart-${stage} still contains the version token`,
-        ).not.toContain(core.CANONICAL_ASSET_VERSION_TOKEN);
-        expect(
-          rendered,
-          `rendered skill goulart-${stage} is not pinned to the published version`,
-        ).toContain(
-          `npx --yes goulart-sdd@${publishedPackage.version} workflow`,
-        );
       }
     });
   });
@@ -787,6 +804,16 @@ describe("OpenCode adapter version recording and safe conflict policy (task 6.4)
       );
     }
 
+    // The installed/expected bytes are the canonical payloads rendered
+    // through the single centralized adapter-version substitution (the exact
+    // installed payload).
+    const adapterVersion = await readPublishedAdapterVersion();
+    const renderedCommand = renderCanonicalPayload(
+      canonicalCommand,
+      adapterVersion,
+    );
+    const renderedSkill = renderCanonicalPayload(canonicalSkill, adapterVersion);
+
     await withTempTargetRoot(async (targetRoot) => {
       await adapter.installOpenCodeAdapterAssets({ targetRoot });
 
@@ -852,8 +879,8 @@ describe("OpenCode adapter version recording and safe conflict policy (task 6.4)
         expect(prompt.expectedHash).toBe(
           core.hashManagedFileContent(
             prompt.relativePath === modifiedCommand
-              ? canonicalCommand
-              : canonicalSkill,
+              ? renderedCommand
+              : renderedSkill,
           ),
         );
         expect(prompt.observedHash).toBe(
@@ -896,12 +923,12 @@ describe("OpenCode adapter version recording and safe conflict policy (task 6.4)
       expect(overwriteResult.conflicts).toEqual([]);
       expect(
         (await readFile(join(targetRoot, modifiedCommand))).equals(
-          Buffer.from(canonicalCommand),
+          renderedCommand,
         ),
       ).toBe(true);
       expect(
         (await readFile(join(targetRoot, modifiedSkill))).equals(
-          Buffer.from(canonicalSkill),
+          renderedSkill,
         ),
       ).toBe(true);
 

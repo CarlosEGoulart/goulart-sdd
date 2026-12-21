@@ -12,16 +12,66 @@
 // Contract source: design.md "Package and release contract" and
 // specs/runtime-packaging/spec.md. The canonical methodology payloads and
 // backend schema/templates are core-owned (`packages/core/assets/`) and are
-// packaged byte-verbatim; the adapter contributes only its OpenCode asset
-// manifest (opencode-adapter spec "Adapter assets preserve core ownership").
-// The stage list and template names are the frozen canonical constants
-// shared with `OPENCODE_ADAPTER_STAGES` / `CANONICAL_STAGES`.
+// packaged with the canonical adapter-version token rendered to the
+// published package version (the single centralized substitution rule,
+// mirrored by `scripts/canonical-asset-rendering.mjs`); the adapter
+// contributes only its OpenCode asset manifest (opencode-adapter spec
+// "Adapter assets preserve core ownership"). The stage list and template
+// names are the frozen canonical constants shared with
+// `OPENCODE_ADAPTER_STAGES` / `CANONICAL_STAGES`.
 
-/** Published package name (frozen package identity). */
-export const PACK_PACKAGE_NAME = "goulart-sdd";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-/** Published package version (frozen package identity). */
-export const PACK_PACKAGE_VERSION = "0.2.0";
+const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+
+/**
+ * Repository-relative path of the published CLI package manifest — the
+ * single source of the frozen package identity. The pack tooling never
+ * hard-codes the version: `prepare-pack-assets.mjs` renders the canonical
+ * adapter-version token to exactly this version, and `verify-pack.mjs`
+ * verifies the tarball against it.
+ */
+export const CLI_PACKAGE_MANIFEST_PATH = "packages/cli/package.json";
+
+/**
+ * Reads the published package manifest and validates the frozen identity
+ * fields. Throws on a missing or malformed identity — the pack tooling must
+ * never proceed with an ambiguous package name or version.
+ */
+export function readPublishedPackageManifest() {
+  const manifest = JSON.parse(
+    readFileSync(join(repositoryRoot, CLI_PACKAGE_MANIFEST_PATH), "utf8"),
+  );
+  if (
+    manifest === null ||
+    typeof manifest !== "object" ||
+    typeof manifest.name !== "string" ||
+    manifest.name.length === 0
+  ) {
+    throw new Error(
+      `published package manifest lacks a name: ${CLI_PACKAGE_MANIFEST_PATH}`,
+    );
+  }
+  if (
+    typeof manifest.version !== "string" ||
+    manifest.version.length === 0
+  ) {
+    throw new Error(
+      `published package manifest lacks a version: ${CLI_PACKAGE_MANIFEST_PATH}`,
+    );
+  }
+  return manifest;
+}
+
+const publishedPackage = readPublishedPackageManifest();
+
+/** Published package name (frozen package identity, read from the manifest). */
+export const PACK_PACKAGE_NAME = publishedPackage.name;
+
+/** Published package version (frozen package identity, read from the manifest). */
+export const PACK_PACKAGE_VERSION = publishedPackage.version;
 
 /** Published CLI binary command name. */
 export const PACK_BIN_COMMAND = "goulart";

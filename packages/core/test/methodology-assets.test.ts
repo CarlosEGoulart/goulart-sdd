@@ -7,6 +7,15 @@ import {
   getCanonicalMethodologyAssets,
   substituteCanonicalAssetVersion,
 } from "@goulart-sdd/core";
+import {
+  CANONICAL_ASSET_VERSION_TOKEN as BUILD_TIME_VERSION_TOKEN,
+  renderCanonicalAssetBytes,
+  substituteCanonicalAssetVersion as buildTimeSubstituteCanonicalAssetVersion,
+} from "../../../scripts/canonical-asset-rendering.mjs";
+import {
+  PACK_PACKAGE_NAME as PACK_TOOLING_PACKAGE_NAME,
+  PACK_PACKAGE_VERSION as PACK_TOOLING_PACKAGE_VERSION,
+} from "../../../scripts/pack-asset-manifest.mjs";
 
 const repositoryRoot = process.cwd();
 const assetsRoot = resolve(repositoryRoot, "packages/core/assets");
@@ -155,5 +164,66 @@ describe("canonical methodology assets", () => {
         `npx --yes goulart-sdd@${CANONICAL_ASSET_VERSION_TOKEN} workflow`,
       );
     }
+  });
+
+  it("buildTimeRenderingHelperStaysInSyncWithCoreSubstitution", async () => {
+    // Synchronization evidence for the pack tooling mirror: the build-time
+    // rendering helper (`scripts/canonical-asset-rendering.mjs`, used by
+    // `scripts/prepare-pack-assets.mjs` and `scripts/verify-pack.mjs`) must
+    // stay byte-equivalent to the single centralized core substitution rule.
+    // The mirror exists because the pack scripts run outside the TypeScript
+    // package graph; this test fails whenever the two rules diverge, so the
+    // packaged payload can never carry a different rendering than the
+    // installed payload (task 8.5 pinning correction; design.md "Package and
+    // release contract" build-time embedding).
+    expect(
+      BUILD_TIME_VERSION_TOKEN,
+      "build-time token mirror diverged from the core version token",
+    ).toBe(CANONICAL_ASSET_VERSION_TOKEN);
+
+    // The substitution rule agrees on synthetic content, including the
+    // empty-version rejection.
+    const synthetic = `invoke goulart-sdd@${CANONICAL_ASSET_VERSION_TOKEN} for backend operations`;
+    expect(
+      buildTimeSubstituteCanonicalAssetVersion(synthetic, "0.2.0"),
+      "build-time substitution diverged from the core rule",
+    ).toBe(substituteCanonicalAssetVersion(synthetic, "0.2.0"));
+    expect(() =>
+      buildTimeSubstituteCanonicalAssetVersion(synthetic, ""),
+    ).toThrow();
+
+    // The byte-level rendering agrees with the core rule on every canonical
+    // payload: UTF-8 decode → core substitution → UTF-8 encode.
+    const manifest = getCanonicalMethodologyAssets();
+    const decoder = new TextDecoder();
+    for (const [logicalPath, payload] of Object.entries(manifest)) {
+      const expected = new TextEncoder().encode(
+        substituteCanonicalAssetVersion(
+          decoder.decode(payload),
+          "0.2.0",
+        ),
+      );
+      expect(
+        Buffer.from(renderCanonicalAssetBytes(payload, "0.2.0")).equals(
+          expected,
+        ),
+        `build-time rendering diverged from the core rule for ${logicalPath}`,
+      ).toBe(true);
+    }
+
+    // The pack tooling version source stays the published package manifest:
+    // the version the build-time rendering uses is read from
+    // `packages/cli/package.json` (task 8.5: the single version source), so
+    // the packaged payload is always pinned to the exact published version.
+    const publishedPackage = JSON.parse(
+      await readFile(
+        resolve(repositoryRoot, "packages/cli/package.json"),
+        "utf8",
+      ),
+    ) as { name: string; version: string };
+    expect(PACK_TOOLING_PACKAGE_NAME).toBe(publishedPackage.name);
+    expect(PACK_TOOLING_PACKAGE_NAME).toBe("goulart-sdd");
+    expect(PACK_TOOLING_PACKAGE_VERSION).toBe(publishedPackage.version);
+    expect(publishedPackage.version.length).toBeGreaterThan(0);
   });
 });

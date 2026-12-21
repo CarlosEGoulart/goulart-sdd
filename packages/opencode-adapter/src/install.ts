@@ -5,11 +5,13 @@ import {
   createFileSystemManagedFileStateProvider,
   getCanonicalMethodologyAssets,
   resolveManagedFileConflicts,
+  substituteCanonicalAssetVersion,
   type ManagedFileConflict,
   type ManagedFileExpectation,
   type ManagedFileStateProvider,
 } from "@goulart-sdd/core";
 import { OPENCODE_ADAPTER_ASSET_MANIFEST } from "./manifest.js";
+import { OPENCODE_ADAPTER_VERSION } from "./version.js";
 
 /**
  * Explicit per-file resolution choices for a user-modified adapter asset
@@ -106,6 +108,27 @@ async function writeCanonicalPayload(
 }
 
 /**
+ * Renders one canonical core payload into its installed form: the single
+ * centralized adapter-version substitution (`substituteCanonicalAssetVersion`)
+ * resolves the `__GOULART_ADAPTER_VERSION__` token embedded by the canonical
+ * skill payloads to the installed adapter version BEFORE any write or
+ * content-hash comparison (opencode-adapter "Installed skills use a
+ * persistent pinned bridge invocation"; design.md "Persistent bridge
+ * invocation after `npx init`": installed and repository-local payloads
+ * remain byte-identical rendered payloads). Token-free payloads render
+ * byte-identically, so installation stays deterministic and idempotent.
+ */
+function renderCanonicalPayload(
+  canonicalPayload: Uint8Array,
+): Uint8Array {
+  const rendered = substituteCanonicalAssetVersion(
+    new TextDecoder().decode(canonicalPayload),
+    OPENCODE_ADAPTER_VERSION,
+  );
+  return new TextEncoder().encode(rendered);
+}
+
+/**
  * Installs the canonical Goulart commands and skills at OpenCode's native
  * `.opencode/commands` and `.opencode/skills` locations (task 6.1;
  * opencode-adapter spec "OpenCode adapter files are installed" and "OpenCode
@@ -115,7 +138,11 @@ async function writeCanonicalPayload(
  *
  * Payload bytes come exclusively from the core-owned canonical asset set —
  * the adapter contributes only the manifest path mapping, never methodology
- * content. Modified-file detection is content-hash based through the core
+ * content. Each canonical payload is rendered through the single centralized
+ * adapter-version substitution before being written or hashed, so installed
+ * payloads are version-pinned (the bridge locator resolves to the installed
+ * adapter version) and byte-identical to the repository rendered mirrors.
+ * Modified-file detection is content-hash based through the core
  * task 4.1 managed-file policy (`adapter-asset` kind): absent files are
  * created, byte-identical files stay untouched, and user-modified files are
  * preserved until the injected {@link OpenCodeAdapterConflictPrompt} records
@@ -132,16 +159,21 @@ export async function installOpenCodeAdapterAssets(
 
   // 1. Build the core managed-file inventory for the adapter assets: every
   //    manifest target is an `adapter-asset` expectation carrying its
-  //    canonical content, hashed deterministically by the core policy.
+  //    rendered canonical content, hashed deterministically by the core
+  //    policy. The installed payload is the canonical payload rendered
+  //    through the single centralized adapter-version substitution before
+  //    the write and the content-hash comparison, so the installed bytes are
+  //    version-pinned and byte-identical to the repository rendered mirrors.
   const expectations: ManagedFileExpectation[] = [];
   const payloadByTargetPath = new Map<string, Uint8Array>();
   for (const mapping of OPENCODE_ADAPTER_ASSET_MANIFEST) {
-    const payload = canonicalAssets[mapping.sourceLogicalPath];
-    if (payload === undefined) {
+    const canonicalPayload = canonicalAssets[mapping.sourceLogicalPath];
+    if (canonicalPayload === undefined) {
       throw new Error(
         `Canonical core methodology asset is missing: ${mapping.sourceLogicalPath}`,
       );
     }
+    const payload = renderCanonicalPayload(canonicalPayload);
     payloadByTargetPath.set(mapping.targetPath, payload);
     expectations.push({
       relativePath: mapping.targetPath,

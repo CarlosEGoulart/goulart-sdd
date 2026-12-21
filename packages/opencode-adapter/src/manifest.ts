@@ -4,10 +4,12 @@
  * This manifest is the adapter's only knowledge of the OpenCode runtime
  * layout: it maps canonical core methodology payloads (owned by
  * `@goulart-sdd/core`) onto OpenCode's native v0.2 discovery locations. The
- * adapter holds no methodology content of its own — the installer copies the
- * canonical bytes verbatim, so installed payloads stay byte-identical to the
- * core-owned sources (opencode-adapter spec "Adapter assets preserve core
- * ownership"; design.md "OpenCode adapter boundary" / "Runtime manifest").
+ * adapter holds no methodology content of its own — the installer renders
+ * each canonical payload through the single centralized adapter-version
+ * substitution and writes exactly those bytes, so installed payloads stay
+ * byte-identical to the core-owned rendered sources (opencode-adapter spec
+ * "Adapter assets preserve core ownership"; design.md "OpenCode adapter
+ * boundary" / "Runtime manifest").
  */
 
 /** OpenCode native commands location for the v0.2 adapter. */
