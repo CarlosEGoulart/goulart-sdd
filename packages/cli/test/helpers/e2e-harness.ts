@@ -1,9 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { expect } from "vitest";
 import { CANONICAL_ASSET_VERSION_TOKEN } from "@goulart-sdd/core";
+import {
+  globalPrefixBinDir,
+  globalPrefixPackageDir,
+  installTarballIntoIsolatedPrefix,
+  packCliTarball,
+  packedTarballPath,
+  repositoryFreePath,
+  type PackReport,
+} from "./pack-harness.js";
 import {
   isolatedRegistryNpmEnv,
   type LocalRegistry,
@@ -98,14 +113,53 @@ export function snapshotManagedAssets(repoRoot: string): Map<string, string> {
 }
 
 /**
- * Initializes one clean temporary git repository inside `workRoot` through
- * the `goulart` binary resolved on `env.PATH`, and asserts the initialization
- * succeeded. Returns the repository root path.
+ * The shared packed-CLI isolated-install fixture for the temporary-repository
+ * installation E2E tests (task 8.8): one `npm pack` of the published CLI
+ * workspace, one isolated global installation of the exact tarball, and the
+ * repository-free PATH environment that resolves only the installed
+ * `goulart` binary (specs/installation-tests/spec.md "Init works in a
+ * temporary repository"; specs/runtime-packaging/spec.md "Published tarball
+ * contains the executable runtime").
  */
-export function initializeCleanRepository(
+export interface PackedIsolatedCli {
+  /** The `npm pack --json` report of the packed CLI tarball. */
+  readonly report: PackReport;
+  /** Isolated npm prefix holding the global installation. */
+  readonly prefix: string;
+  /** Installed package directory (`<prefix>/lib/node_modules/goulart-sdd`). */
+  readonly packagedPackageDir: string;
+  /** Environment resolving only the installed `goulart` binary. */
+  readonly env: NodeJS.ProcessEnv;
+}
+
+/** Packs the CLI workspace and installs the tarball into an isolated prefix. */
+export function setupPackedIsolatedCli(workRoot: string): PackedIsolatedCli {
+  const report = packCliTarball(workRoot);
+  const prefix = installTarballIntoIsolatedPrefix(
+    workRoot,
+    packedTarballPath(workRoot, report),
+  );
+  return {
+    report,
+    prefix,
+    packagedPackageDir: globalPrefixPackageDir(prefix),
+    // Isolated execution: only the installed `goulart` plus a
+    // repository-free PATH, so no workspace source file can be resolved.
+    env: {
+      ...process.env,
+      PATH: `${globalPrefixBinDir(prefix)}${delimiter}${repositoryFreePath()}`,
+    },
+  };
+}
+
+/**
+ * Creates one empty temporary git repository inside `workRoot` and returns
+ * its root path. Shared temp-repo setup for the installation E2E tests.
+ */
+export function createTemporaryGitRepository(
   workRoot: string,
   name: string,
-  env: NodeJS.ProcessEnv,
+  env?: NodeJS.ProcessEnv,
 ): string {
   const repo = join(workRoot, name);
   mkdirSync(repo, { recursive: true });
@@ -115,6 +169,19 @@ export function initializeCleanRepository(
     stdio: "pipe",
     env,
   });
+  return repo;
+}
+
+/**
+ * Runs `goulart init --agent opencode --dir <repo>` through the `goulart`
+ * binary resolved on `env.PATH` and asserts the initialization succeeded.
+ * Returns the process stdout.
+ */
+export function runPackedGoulartInit(
+  env: NodeJS.ProcessEnv,
+  workRoot: string,
+  repo: string,
+): string {
   const initOutput = execFileSync(
     "goulart",
     ["init", "--agent", "opencode", "--dir", repo],
@@ -123,12 +190,128 @@ export function initializeCleanRepository(
       encoding: "utf8",
       stdio: "pipe",
       env,
+      timeout: 240_000,
     },
   );
-  expect(initOutput, `init in ${name} must succeed`).toContain(
+  expect(initOutput, `init in ${repo} must succeed`).toContain(
     "Initialized Goulart SDD",
   );
+  return initOutput;
+}
+
+/**
+ * Initializes one clean temporary git repository inside `workRoot` through
+ * the `goulart` binary resolved on `env.PATH`, and asserts the initialization
+ * succeeded. Returns the repository root path.
+ */
+export function initializeCleanRepository(
+  workRoot: string,
+  name: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  const repo = createTemporaryGitRepository(workRoot, name, env);
+  runPackedGoulartInit(env, workRoot, repo);
   return repo;
+}
+
+/**
+ * Sorted repo-relative POSIX paths of every file under the installed
+ * `.opencode/` runtime (task 8.8 runtime-manifest inspection).
+ */
+export function listInstalledOpencodeRuntimeFiles(repoRoot: string): string[] {
+  const files: string[] = [];
+  for (const filePath of collectFiles(join(repoRoot, ".opencode"))) {
+    files.push(
+      filePath
+        .slice(repoRoot.length + 1)
+        .split(/[\\/]/)
+        .join("/"),
+    );
+  }
+  return files.sort();
+}
+
+/**
+ * Sorted paths relative to the installed package's `assets/` tree — the
+ * canonical payloads bundled in the packed package (task 8.8 file-integrity
+ * inspection; design.md "Package and release contract" allow-list).
+ */
+export function listPackagedAssetRelativePaths(
+  packagedPackageDir: string,
+): string[] {
+  const assetsRoot = join(packagedPackageDir, "assets");
+  const paths: string[] = [];
+  for (const filePath of collectFiles(assetsRoot)) {
+    paths.push(
+      filePath
+        .slice(assetsRoot.length + 1)
+        .split(/[\\/]/)
+        .join("/"),
+    );
+  }
+  return paths.sort();
+}
+
+/** One entry of the packaged adapter asset manifest. */
+export interface PackagedAdapterAssetMapping {
+  readonly sourceLogicalPath: string;
+  readonly targetPath: string;
+}
+
+/**
+ * Reads the adapter asset manifest bundled in the installed package — the
+ * canonical logical-path to installed-target mapping the installer follows
+ * (task 8.8 file-integrity inspection).
+ */
+export function readPackagedAdapterAssetManifest(
+  packagedPackageDir: string,
+): { readonly assets: readonly PackagedAdapterAssetMapping[] } {
+  return JSON.parse(
+    readFileSync(
+      join(
+        packagedPackageDir,
+        "assets",
+        "opencode",
+        "adapter-asset-manifest.json",
+      ),
+      "utf8",
+    ),
+  ) as { readonly assets: readonly PackagedAdapterAssetMapping[] };
+}
+
+/**
+ * Reads one canonical payload bundled in the installed package as exact
+ * bytes (task 8.8 file-integrity inspection).
+ */
+export function readPackagedAssetBytes(
+  packagedPackageDir: string,
+  assetRelativePath: string,
+): Buffer {
+  return readFileSync(join(packagedPackageDir, "assets", assetRelativePath));
+}
+
+/** Reads one installed repository file as exact bytes, failing loudly. */
+export function readInstalledFileBytes(
+  repoRoot: string,
+  repoRelativePath: string,
+): Buffer {
+  const filePath = join(repoRoot, repoRelativePath);
+  expect(
+    existsSync(filePath),
+    `installed runtime file is missing: ${repoRelativePath}`,
+  ).toBe(true);
+  return readFileSync(filePath);
+}
+
+/** Writes one UTF-8 file inside a temporary repository (E2E fixture setup). */
+export function writeRepositoryFile(
+  repoRoot: string,
+  repoRelativePath: string,
+  content: string,
+): void {
+  const filePath = join(repoRoot, repoRelativePath);
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, content, "utf8");
 }
 
 /**
