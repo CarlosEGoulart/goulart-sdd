@@ -8,3 +8,4 @@ export * from "./safe-init/index.js";
 export * from "./workflow/engine.js";
 export * from "./workflow/service.js";
 export * from "./lifecycle/index.js";
+export * from "./release/index.js";
