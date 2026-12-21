@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const helperDirectory = dirname(fileURLToPath(import.meta.url));
@@ -206,10 +206,9 @@ export function globalPrefixPackageDir(prefix: string): string {
  * PATH without any entry inside the repository, so isolated executions can
  * never resolve workspace-built binaries (for example the linked
  * `node_modules/.bin/goulart`) instead of the package under test.
+ *
+ * Single source: `scripts/registry-helpers.mjs` — the shared registry/cache
+ * helper module also used by the task 8.6 release-smoke command and the
+ * public-registry validation harness (task 8.6 REFACTOR).
  */
-export function repositoryFreePath(): string {
-  const entries = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((entry) => entry !== "" && !entry.startsWith(repositoryRoot));
-  return entries.join(delimiter);
-}
+export { repositoryFreePath } from "../../../../scripts/registry-helpers.mjs";
