@@ -127,7 +127,7 @@
 
 - [x] 9.4 Prepare the README lifecycle diagram evidence for semantic evaluation and do not claim human approval before it occurs. SEMANTIC (TP-093): provide the rendered plan → review → apply → verify → archive diagram to the named Human reviewer and record the actual evaluation before checking this task. Primary coverage: TP-093.
 
-- [ ] 9.5 Prepare the README Quick Start evidence for semantic evaluation and do not claim the five-minute result before it occurs. SEMANTIC (TP-094): have the named Human evaluator follow Quick Start in a fresh git repository, measure the result, and record the actual evaluation before checking this task. Primary coverage: TP-094.
+- [x] 9.5 Prepare the README Quick Start evidence for semantic evaluation and do not claim the five-minute result before it occurs. SEMANTIC (TP-094): have the named Human evaluator follow Quick Start in a fresh git repository, measure the result, and record the actual evaluation before checking this task. Primary coverage: TP-094.
 
 - [ ] 9.6 Rewrite Getting Started for an external repository using the real CLI, supported Node runtime, bridge/install behavior, and manual removal guidance. AUTOMATED (TP-095): first add `packages/cli/test/e2e.test.ts::gettingStartedWorksInFreshRepo` and confirm the expected failure; GREEN: update the guide and implement the executable guide fixture; REFACTOR: keep commands consistent with README; verify the test passes. Primary coverage: TP-095.
 
