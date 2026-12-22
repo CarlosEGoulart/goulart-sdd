@@ -125,7 +125,7 @@
 
 - [x] 9.3 Rewrite README as the product landing page with the required sections, generated layout/ownership, OpenSpec relationship, bridge role, Node prerequisite, and deferred uninstall/removal guidance. MECHANICAL (TP-092): create `scripts/check-readme-headings.mjs` and run `node scripts/check-readme-headings.mjs`; verify it checks TP-092 and TP-097 through TP-101 and the absence of a raw `opsx-*` normal workflow. Primary coverage: TP-092. Related coverage: TP-020, TP-097, TP-098, TP-099, TP-100, TP-101.
 
-- [ ] 9.4 Prepare the README lifecycle diagram evidence for semantic evaluation and do not claim human approval before it occurs. SEMANTIC (TP-093): provide the rendered plan → review → apply → verify → archive diagram to the named Human reviewer and record the actual evaluation before checking this task. Primary coverage: TP-093.
+- [x] 9.4 Prepare the README lifecycle diagram evidence for semantic evaluation and do not claim human approval before it occurs. SEMANTIC (TP-093): provide the rendered plan → review → apply → verify → archive diagram to the named Human reviewer and record the actual evaluation before checking this task. Primary coverage: TP-093.
 
 - [ ] 9.5 Prepare the README Quick Start evidence for semantic evaluation and do not claim the five-minute result before it occurs. SEMANTIC (TP-094): have the named Human evaluator follow Quick Start in a fresh git repository, measure the result, and record the actual evaluation before checking this task. Primary coverage: TP-094.
 
