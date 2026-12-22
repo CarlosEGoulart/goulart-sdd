@@ -430,14 +430,15 @@ describe("OpenCode adapter native asset installation (task 6.1)", () => {
  */
 
 /**
- * A direct backend CLI invocation: the lowercase backend executable token
- * followed by horizontal whitespace and an argument. Not invocations — and
- * therefore not matches — are backend-owned path references (`openspec/...`),
- * the `.openspec.yaml` marker, hyphenated upstream asset names
- * (`openspec-*`, `openspec-archive-change`), and the capitalized product name
- * (`OpenSpec`).
+ * A direct backend CLI invocation, using the single centralized rule pattern
+ * from the core architecture boundary rules (task 9.2): the lowercase
+ * backend executable token followed by horizontal whitespace and an
+ * argument. Not invocations — and therefore not matches — are backend-owned
+ * path references (`openspec/...`), the `.openspec.yaml` marker, hyphenated
+ * upstream asset names (`openspec-*`, `openspec-archive-change`), and the
+ * capitalized product name (`OpenSpec`).
  */
-const RAW_BACKEND_INVOCATION = /\bopenspec[ \t]+\S/;
+const RAW_BACKEND_INVOCATION = core.BACKEND_CLI_INVOCATION_PATTERN;
 
 function expectedInstalledInstructionFiles(): string[] {
   return [

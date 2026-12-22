@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
+  BACKEND_CLI_INVOCATION_PATTERN,
   getCanonicalMethodologyAssets,
   type ArchiveResult,
   type ArtifactInstructions,
@@ -363,7 +364,7 @@ describe("CLI temp-repository installation E2E (packed CLI)", () => {
         expect(
           content,
           `${relativePath} must not invoke the backend directly`,
-        ).not.toMatch(/\bopenspec[ \t]+\S/);
+        ).not.toMatch(BACKEND_CLI_INVOCATION_PATTERN);
       }
 
       // The archive stage routes through the engine-backed version-pinned

@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
+  BACKEND_CLI_INVOCATION_PATTERN,
   DEFAULT_WORKFLOW_ENGINE,
   loadGoulartConfig,
 } from "@goulart-sdd/core";
@@ -921,7 +922,7 @@ describe("goulart init composition: backend preparation and self-contained runti
           const content = await readFile(join(directory, relativePath), "utf8");
           expect(content).not.toContain(".opencode/skills/openspec-");
           expect(content).not.toContain(".opencode/commands/opsx-");
-          expect(content).not.toMatch(/\bopenspec[ \t]+\S/);
+          expect(content).not.toMatch(BACKEND_CLI_INVOCATION_PATTERN);
         }
       }
 

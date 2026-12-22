@@ -29,6 +29,21 @@ export const BACKEND_EXECUTABLE = "openspec";
 export const BACKEND_WORKFLOW_PATH_PREFIX = "openspec/";
 
 /**
+ * Direct backend CLI invocation pattern: the backend executable name
+ * followed by at least one command argument. Production sources must execute
+ * the backend only through the engine package, and installed Goulart runtime
+ * instructions must invoke backend operations only through the version-pinned
+ * Goulart package bridge (workflow-engine spec "Core does not call a backend
+ * directly"; opencode-adapter spec "Installed skills do not invoke the
+ * backend directly"). Prose references such as `openspec-*` skill names,
+ * `openspec/specs/` path guidance, or the `"openspec"` engine identifier
+ * never match: only an executable `openspec <argument>` invocation does.
+ */
+export const BACKEND_CLI_INVOCATION_PATTERN = new RegExp(
+  `\\b${escapeRegExp(BACKEND_EXECUTABLE)}[ \\t]+\\S`,
+);
+
+/**
  * The frozen generated canonical payload module. Its content is generated
  * verbatim from the core asset tree and is installed payload data, not
  * executable path logic; installed payload content is governed by the
@@ -41,6 +56,15 @@ export const CANONICAL_PAYLOAD_SOURCE_MODULE =
 
 /** Source root sanctioned to reference the backend package and process. */
 export const ENGINE_PACKAGE_SOURCE_ROOT = "packages/openspec-engine/src";
+
+/**
+ * Canonical core-owned asset tree: the installed Goulart runtime instruction
+ * payloads (five commands, five skills, the Goulart schema, and its
+ * templates). These bytes are installed verbatim into the agent runtime, so
+ * they are scanned by the instruction boundary rules (installation-tests
+ * spec "Architecture boundaries are tested").
+ */
+export const CANONICAL_ASSET_SOURCE_ROOT = "packages/core/assets";
 
 /** Production source roots scanned for backend boundary violations. */
 export const PRODUCTION_SOURCE_ROOTS = [
@@ -89,6 +113,19 @@ const childProcessEntryPoints = [
 ] as const;
 
 /**
+ * Direct backend CLI invocation. Defined once and reused by both rule sets:
+ * production sources must never carry a raw backend command, and installed
+ * Goulart runtime instructions must invoke backend operations only through
+ * the version-pinned Goulart package bridge.
+ */
+const backendCliInvocationRule: BoundaryRule = {
+  id: "backend-cli-invocation",
+  description:
+    "Direct openspec CLI invocation. Production sources must execute the backend only through the engine package, and installed Goulart runtime instructions (commands, skills, schema, templates) must invoke backend operations only through the version-pinned Goulart package bridge.",
+  pattern: BACKEND_CLI_INVOCATION_PATTERN,
+};
+
+/**
  * The single source of truth for boundary detection. Patterns are derived
  * from the exported tokens so the rule set stays centralized and
  * self-consistent. Each rule reports at most one violation per line, in
@@ -124,4 +161,17 @@ export const BOUNDARY_RULES: readonly BoundaryRule[] = [
       "Any child-process execution surface outside the engine package; only the engine package may execute backend processes.",
     pattern: /\bchild_process\b/,
   },
+  backendCliInvocationRule,
+];
+
+/**
+ * Boundary rules for installed Goulart runtime instruction payloads (the
+ * canonical command, skill, schema, and template bytes). Instruction prose
+ * legitimately references backend-owned planning paths (for example
+ * `openspec/specs/` under the resolved planning root) and upstream skill
+ * names, so only the direct backend CLI invocation rule applies to this
+ * surface; the executable source rules stay scoped to production sources.
+ */
+export const INSTRUCTION_BOUNDARY_RULES: readonly BoundaryRule[] = [
+  backendCliInvocationRule,
 ];

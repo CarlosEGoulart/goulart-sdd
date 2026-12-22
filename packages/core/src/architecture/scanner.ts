@@ -3,8 +3,11 @@ import { join, sep } from "node:path";
 import {
   ARCHITECTURE_BOOTSTRAP_SOURCE_ROOT,
   BOUNDARY_RULES,
+  CANONICAL_ASSET_SOURCE_ROOT,
   ENGINE_PACKAGE_SOURCE_ROOT,
+  INSTRUCTION_BOUNDARY_RULES,
   PRODUCTION_SOURCE_ROOTS,
+  type BoundaryRule,
 } from "./boundary-rules.js";
 
 /** A detected source-architecture boundary violation. */
@@ -56,31 +59,29 @@ function isExemptFromBackendRules(filePath: string): boolean {
 }
 
 /**
- * Scan one file's text against the centralized boundary rules. Exempt
- * sources return no violations; otherwise each rule may report at most one
+ * Scan one file's text against a rule set. Each rule may report at most one
  * violation per line, in deterministic line order.
  */
-export function scanFile(
-  input: ScanFileInput,
-): readonly ArchitectureViolation[] {
-  if (isExemptFromBackendRules(input.path)) {
-    return [];
-  }
+function scanLines(
+  filePath: string,
+  text: string,
+  rules: readonly BoundaryRule[],
+): ArchitectureViolation[] {
   const violations: ArchitectureViolation[] = [];
-  const lines = input.text.split("\n");
+  const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (line === undefined) {
       continue;
     }
-    for (const rule of BOUNDARY_RULES) {
-      if (rule.exemptFiles?.includes(input.path)) {
+    for (const rule of rules) {
+      if (rule.exemptFiles?.includes(filePath)) {
         continue;
       }
       const match = rule.pattern.exec(line);
       if (match !== null) {
         violations.push({
-          file: input.path,
+          file: filePath,
           line: index + 1,
           rule: rule.id,
           detail: match[0] ?? "",
@@ -91,17 +92,60 @@ export function scanFile(
   return violations;
 }
 
-/** Scan an explicit set of files against the boundary rules. */
-export function scanArchitectureBoundary(
+/**
+ * Scan one file's text against the centralized production-source boundary
+ * rules. Exempt sources return no violations.
+ */
+export function scanFile(
+  input: ScanFileInput,
+): readonly ArchitectureViolation[] {
+  if (isExemptFromBackendRules(input.path)) {
+    return [];
+  }
+  return scanLines(input.path, input.text, BOUNDARY_RULES);
+}
+
+/**
+ * Scan one file's text against the installed-runtime instruction boundary
+ * rules. Instruction payloads have no source-root exemption: the direct
+ * backend CLI invocation rule applies to every instruction file, including
+ * fixtures.
+ */
+function scanInstructionFile(
+  input: ScanFileInput,
+): readonly ArchitectureViolation[] {
+  return scanLines(input.path, input.text, INSTRUCTION_BOUNDARY_RULES);
+}
+
+function scanFileSet(
   files: readonly ScanFileInput[],
+  scanOne: (file: ScanFileInput) => readonly ArchitectureViolation[],
 ): ArchitectureScanResult {
   const scannedFiles: string[] = [];
   const violations: ArchitectureViolation[] = [];
   for (const file of files) {
     scannedFiles.push(file.path);
-    violations.push(...scanFile(file));
+    violations.push(...scanOne(file));
   }
   return { violations, scannedFiles };
+}
+
+/** Scan an explicit set of files against the production-source rules. */
+export function scanArchitectureBoundary(
+  files: readonly ScanFileInput[],
+): ArchitectureScanResult {
+  return scanFileSet(files, scanFile);
+}
+
+/**
+ * Scan an explicit set of files against the installed-runtime instruction
+ * rules (direct backend CLI invocations in command, skill, schema, or
+ * template payloads).
+ */
+export function scanInstructionPayloads(
+  files: readonly ScanFileInput[],
+): ArchitectureScanResult {
+  return scanFileSet(files, scanInstructionFile);
 }
 
 function compareEntries(leftName: string, rightName: string): number {
@@ -111,10 +155,11 @@ function compareEntries(leftName: string, rightName: string): number {
   return leftName > rightName ? 1 : 0;
 }
 
-function collectTypeScriptFiles(
+function collectFilesUnder(
   absoluteDirectory: string,
   relativeDirectory: string,
   collected: string[],
+  isCollectableFile: (fileName: string) => boolean,
 ): void {
   const entries = readdirSync(absoluteDirectory, { withFileTypes: true }).sort(
     (left, right) => compareEntries(left.name, right.name),
@@ -124,12 +169,13 @@ function collectTypeScriptFiles(
       if (ignoredDirectories.has(entry.name)) {
         continue;
       }
-      collectTypeScriptFiles(
+      collectFilesUnder(
         join(absoluteDirectory, entry.name),
         join(relativeDirectory, entry.name),
         collected,
+        isCollectableFile,
       );
-    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+    } else if (entry.isFile() && isCollectableFile(entry.name)) {
       collected.push(toPosixPath(join(relativeDirectory, entry.name)));
     }
   }
@@ -148,8 +194,27 @@ export function collectProductionSourceFiles(
     if (!existsSync(absoluteRoot)) {
       continue;
     }
-    collectTypeScriptFiles(absoluteRoot, sourceRoot, collected);
+    collectFilesUnder(absoluteRoot, sourceRoot, collected, (name) =>
+      name.endsWith(".ts"),
+    );
   }
+  return collected.sort(compareEntries);
+}
+
+/**
+ * Collect every file in the canonical core asset tree — the installed
+ * Goulart runtime instruction payloads — as sorted repository-relative
+ * POSIX paths.
+ */
+export function collectCanonicalAssetFiles(
+  repositoryRoot: string,
+): readonly string[] {
+  const absoluteRoot = join(repositoryRoot, CANONICAL_ASSET_SOURCE_ROOT);
+  if (!existsSync(absoluteRoot)) {
+    return [];
+  }
+  const collected: string[] = [];
+  collectFilesUnder(absoluteRoot, CANONICAL_ASSET_SOURCE_ROOT, collected, () => true);
   return collected.sort(compareEntries);
 }
 
@@ -168,4 +233,21 @@ export function scanProductionSources(
     text: readFileSync(join(repositoryRoot, relativePath), "utf8"),
   }));
   return scanArchitectureBoundary(files);
+}
+
+/**
+ * Scan the installed Goulart runtime instructions — the canonical command,
+ * skill, schema, and template payloads installed into the agent runtime —
+ * for direct backend CLI invocations.
+ */
+export function scanInstalledRuntimeInstructions(
+  repositoryRoot: string,
+): ArchitectureScanResult {
+  const files: ScanFileInput[] = collectCanonicalAssetFiles(repositoryRoot).map(
+    (relativePath) => ({
+      path: relativePath,
+      text: readFileSync(join(repositoryRoot, relativePath), "utf8"),
+    }),
+  );
+  return scanInstructionPayloads(files);
 }
