@@ -129,7 +129,7 @@
 
 - [x] 9.5 Prepare the README Quick Start evidence for semantic evaluation and do not claim the five-minute result before it occurs. SEMANTIC (TP-094): have the named Human evaluator follow Quick Start in a fresh git repository, measure the result, and record the actual evaluation before checking this task. Primary coverage: TP-094.
 
-- [ ] 9.6 Rewrite Getting Started for an external repository using the real CLI, supported Node runtime, bridge/install behavior, and manual removal guidance. AUTOMATED (TP-095): first add `packages/cli/test/e2e.test.ts::gettingStartedWorksInFreshRepo` and confirm the expected failure; GREEN: update the guide and implement the executable guide fixture; REFACTOR: keep commands consistent with README; verify the test passes. Primary coverage: TP-095.
+- [x] 9.6 Rewrite Getting Started for an external repository using the real CLI, supported Node runtime, bridge/install behavior, and manual removal guidance. AUTOMATED (TP-095): first add `packages/cli/test/e2e.test.ts::gettingStartedWorksInFreshRepo` and confirm the expected failure; GREEN: update the guide and implement the executable guide fixture; REFACTOR: keep commands consistent with README; verify the test passes. Primary coverage: TP-095.
 
 - [ ] 9.7 Make documentation commands executable and keep the normal user workflow on `goulart init`/`goulart-*` commands rather than raw `opsx-*` commands. RED: add `packages/cli/test/docs.test.ts::documentedCommandsExist` and the README raw-command assertion first and confirm expected failures; GREEN: align documentation with the CLI and bridge; REFACTOR: share command metadata; verify the tests and mechanical check pass. Primary coverage: TP-096.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
@@ -21,6 +21,7 @@ import {
   packCliTarball,
   packedTarballPath,
   removeIsolatedWorkRoot,
+  repositoryRoot,
 } from "./helpers/pack-harness.js";
 import {
   E2E_ARCHIVE_FIXTURE_CAPABILITY,
@@ -1117,5 +1118,155 @@ describe("CLI workflow-bridge E2E (initialized temp repository)", () => {
     }
     // Pack, isolated install, initialization, fixture seeding, and the
     // engine-backed archive invocation form one integration boundary.
+  }, 300_000);
+});
+
+// TP-095 (specs/product-documentation/spec.md "Getting Started works for
+// external repositories" / "External repo initialization", with the
+// "Prerequisite documented" and removal-deferral requirements that apply to
+// Getting Started as well): the Getting Started guide SHALL allow a user to
+// initialize Goulart SDD in a repository other than `goulart-sdd`, using the
+// real published CLI — never the bootstrap repository. The guide contract is
+// asserted statically against `docs/getting-started.md`, and the documented
+// flow is executed by the guide fixture in a fresh external git repository
+// through the isolated packed CLI (the same package the guide documents).
+
+describe("Getting Started guide E2E (fresh external repository)", () => {
+  it("gettingStartedWorksInFreshRepo", async () => {
+    const workRoot = await createIsolatedWorkRoot();
+    try {
+      // 1. Guide contract: the documented install path is the real published
+      //    `goulart-sdd` package — not a global OpenSpec install and not the
+      //    bootstrap repository.
+      const guide = readFileSync(
+        join(repositoryRoot, "docs", "getting-started.md"),
+        "utf8",
+      );
+
+      // The documented initialization entry points (one-shot and global).
+      expect(
+        guide,
+        "the guide must document the one-shot `npx goulart-sdd init` path",
+      ).toContain("npx goulart-sdd init");
+      expect(
+        guide,
+        "the guide must document the global `npm install -g goulart-sdd` path",
+      ).toContain("npm install -g goulart-sdd");
+      expect(
+        guide,
+        "the guide must document the explicit `goulart init` command",
+      ).toContain("goulart init");
+
+      // specs/product-documentation/spec.md "Prerequisite documented": the
+      // supported Node.js range is stated before the install command, and
+      // the guide explains that the published package installs the pinned
+      // OpenSpec backend dependency — the user never installs OpenSpec.
+      const nodeBaselineIndex = guide.indexOf("20.19.0");
+      const firstInstallIndex = guide.indexOf("npx goulart-sdd init");
+      expect(
+        nodeBaselineIndex,
+        "the guide must state the Node.js 20.19.0 baseline",
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        nodeBaselineIndex,
+        "the Node.js baseline must be stated before the install command",
+      ).toBeLessThan(firstInstallIndex);
+      expect(
+        guide,
+        "the guide must document the pinned OpenSpec backend dependency",
+      ).toContain("@fission-ai/openspec");
+      expect(
+        guide,
+        "the guide must not instruct a global OpenSpec installation",
+      ).not.toContain("npm install -g @fission-ai/openspec");
+
+      // The normal user workflow is `goulart init` plus the installed
+      // `goulart-*` commands: no raw `opsx-*` command is part of the guide.
+      expect(
+        guide,
+        "the guide must not present raw opsx-* commands",
+      ).not.toContain("/opsx-");
+      for (const stage of E2E_STAGES) {
+        expect(
+          guide,
+          `the guide must document the /goulart-${stage} lifecycle command`,
+        ).toContain(`/goulart-${stage}`);
+      }
+
+      // The removal/uninstall deferral is documented for Getting Started.
+      expect(
+        guide.toLowerCase(),
+        "the guide must document the v0.2 uninstall/removal deferral",
+      ).toContain("uninstall");
+
+      // 2. Executable guide fixture: the documented flow works in a fresh
+      //    external git repository — created outside this repository and
+      //    initialized through the isolated packed CLI on a repository-free
+      //    PATH, so neither the bootstrap repository nor workspace sources
+      //    are referenced.
+      const { env } = setupPackedIsolatedCli(workRoot);
+      const repo = createTemporaryGitRepository(
+        workRoot,
+        "external-repo",
+        env,
+      );
+      runPackedGoulartInit(env, workRoot, repo);
+
+      // The guide's authoritative configuration: `.goulart/config.yaml`
+      // records the selected agent and engine in the fresh repository.
+      const config = parseYaml(
+        readInstalledFileBytes(repo, ".goulart/config.yaml").toString("utf8"),
+      ) as Record<string, unknown>;
+      expect(config["schema"]).toBe("goulart-sdd");
+      expect(config["agent"]).toBe("opencode");
+      expect(config["workflowEngine"]).toBe("openspec");
+
+      // The guide's lifecycle entry points exist in the fresh repository:
+      // every documented `/goulart-*` command has its installed command and
+      // skill payload.
+      for (const stage of E2E_STAGES) {
+        expect(
+          existsSync(join(repo, ".opencode", "commands", `goulart-${stage}.md`)),
+          `the guide's /goulart-${stage} command must be installed`,
+        ).toBe(true);
+        expect(
+          existsSync(
+            join(repo, ".opencode", "skills", `goulart-${stage}`, "SKILL.md"),
+          ),
+          `the /goulart-${stage} skill must be installed`,
+        ).toBe(true);
+      }
+
+      // The installed runtime carries the backend state — the fresh repo
+      // needs no globally installed OpenSpec.
+      expect(
+        existsSync(join(repo, "openspec", "config.yaml")),
+        "the backend configuration must be installed",
+      ).toBe(true);
+      expect(
+        existsSync(join(repo, "openspec", "schemas", "goulart-sdd", "schema.yaml")),
+        "the Goulart schema must be installed",
+      ).toBe(true);
+
+      // The guide's documented machine contract: `goulart workflow` resolves
+      // the installed backend from the fresh repository without any global
+      // executable.
+      const context = invokeWorkflowBridge<WorkflowContext>(
+        env,
+        workRoot,
+        "context",
+        ["context", "--dir", repo],
+      );
+      expect(resolve(context.data?.rootPath ?? "")).toBe(resolve(repo));
+      expect(context.data?.backend).toEqual({
+        name: "openspec",
+        version: "1.13.0",
+      });
+    } finally {
+      ensureCliBuildOutput();
+      await removeIsolatedWorkRoot(workRoot);
+    }
+    // Pack, isolated install, fresh-external-repository initialization, and
+    // the bridge context invocation form one integration boundary.
   }, 300_000);
 });
