@@ -1,0 +1,61 @@
+# Validation-only CI workflow (task 9.1; TP-056/TP-057 —
+# specs/installation-tests/spec.md "CI runs the complete validation suite":
+# scenarios "CI validation workflow" and "CI scope is validation-only").
+#
+# Runs the complete validation suite on Node.js 20.19+:
+#   - unit + architecture + E2E tests through the repository Vitest suite;
+#   - package smoke through `npm run test:pack` (scripts/release-smoke.mjs);
+#   - OpenSpec validation through the lockfile-pinned backend binary.
+# Dependencies install with `npm ci` from the committed lockfile so CI
+# resolution is reproducible (design.md "Build and test strategy").
+#
+# This workflow is validation-only: it never configures branch protection,
+# required checks, automatic merge, or any other merge enforcement
+# (design.md "Out of scope"; broader enforcement remains deferred). It runs
+# with least-privilege `contents: read` permissions. The contract above is
+# deterministically inspected by `node scripts/validate-ci.mjs`, which this
+# workflow runs as its final step.
+name: CI Validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Complete validation suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20.19
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.0"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (lockfile, reproducible)
+        run: npm ci
+
+      - name: Run unit, architecture, and E2E tests (Vitest)
+        run: npm test
+
+      - name: Run package smoke test (release-smoke)
+        run: npm run test:pack
+
+      - name: Run OpenSpec validation (pinned backend)
+        run: node node_modules/@fission-ai/openspec/bin/openspec.js validate --all --no-interactive
+
+      - name: Validate this CI workflow's contract
+        run: node scripts/validate-ci.mjs

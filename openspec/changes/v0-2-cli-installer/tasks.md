@@ -119,7 +119,7 @@
 
 ## 9. CI and Product Documentation
 
-- [ ] 9.1 Add a validation-only GitHub Actions workflow that runs unit, architecture, E2E, package smoke, and OpenSpec validation on Node 20.19+ and does not configure branch protection, required checks, or automatic merge. MECHANICAL (TP-056): create `scripts/validate-ci.mjs` and run `node scripts/validate-ci.mjs`; verify it proves the complete suite and validation-only scope. Primary coverage: TP-056. Related coverage: TP-057.
+- [x] 9.1 Add a validation-only GitHub Actions workflow that runs unit, architecture, E2E, package smoke, and OpenSpec validation on Node 20.19+ and does not configure branch protection, required checks, or automatic merge. MECHANICAL (TP-056): create `scripts/validate-ci.mjs` and run `node scripts/validate-ci.mjs`; verify it proves the complete suite and validation-only scope. Primary coverage: TP-056. Related coverage: TP-057.
 
 - [ ] 9.2 Make architecture tests detect a fixture violation and pass against production source, installed commands/skills/schema/templates, and package boundaries. RED: add `packages/core/test/architecture.test.ts::detectsDirectBackendInvocation` and `productionSourcesPassArchitectureBoundary` first and confirm the fixture is detected; GREEN: complete scanners and fixture coverage; REFACTOR: centralize rule definitions; verify the tests pass. Primary coverage: TP-042. Related coverage: TP-043.
 
