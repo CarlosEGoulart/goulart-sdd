@@ -98,7 +98,7 @@ export const WORKFLOW_OPERATIONS: readonly WorkflowOperationDefinition[] = [
         description: "change name",
       },
     ],
-    execution: "deferred",
+    execution: "core-service",
   },
   {
     name: "list",

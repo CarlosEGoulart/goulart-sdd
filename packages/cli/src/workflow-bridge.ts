@@ -5,6 +5,7 @@ import {
   WorkflowService,
   decideLifecycle,
   errorEnvelope,
+  loadGoulartConfig,
   successEnvelope,
   type WorkflowEngine,
   type WorkflowEnvelope,
@@ -116,6 +117,21 @@ const WORKFLOW_OPERATION_EXECUTORS: Readonly<
   prepare: (service, scope) => service.prepare(scope),
   context: (service, scope) => service.context(scope),
   stores: (service, scope) => service.stores(scope),
+  create: async (service, scope, request) => {
+    const changeName = requireArgument(request, 0);
+    // The single lifecycle gate check runs before the mutating operation:
+    // create is permitted only at the planning stage (a not-yet-existing
+    // change resolves to planning), and a blocked create performs no
+    // mutation (workflow-engine spec "Mutating operations enforce lifecycle
+    // gates" / "Premature create is rejected").
+    const decision = await decideLifecycle(service, scope, changeName);
+    service.assertAllowed("create", decision);
+    // The change schema comes from the authoritative Goulart configuration
+    // (project-state spec "Goulart configuration is authoritative"); the
+    // bridge never invents or substitutes a schema identifier.
+    const config = loadGoulartConfig(scope.rootPath);
+    return service.create(scope, changeName, config.schema);
+  },
   list: (service, scope) => service.list(scope),
   status: (service, scope, request) =>
     service.status(scope, requireChange(request)),

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -438,6 +438,358 @@ export function invokePersistentBridgeInSeparateProcess(
       env: isolatedRegistryNpmEnv(workRoot, registry, "bridge-cache"),
       timeout: 300_000,
     },
+  );
+}
+
+/**
+ * The outcome of one `goulart workflow` process invocation. Non-zero exits
+ * are outcomes, not harness failures: the blocked-gate and scope-rejection
+ * E2E scenarios assert them through this shape.
+ */
+export interface WorkflowBridgeRun {
+  /** Process exit code; `null` only when the process could not be started. */
+  readonly exitCode: number | null;
+  /** Process stdout (the success envelope location). */
+  readonly stdout: string;
+  /** Process stderr (the structured error envelope location). */
+  readonly stderr: string;
+}
+
+/**
+ * The contract-version-1 workflow envelope parsed from bridge output. The
+ * operation-specific `data` payload is typed by the caller with the core
+ * contract types.
+ */
+export interface WorkflowBridgeEnvelope<T = unknown> {
+  readonly contractVersion: number;
+  readonly operation: string;
+  readonly ok: boolean;
+  readonly data?: T;
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly details?: unknown;
+  };
+}
+
+/**
+ * Invokes one `goulart workflow <operation>` process through the `goulart`
+ * binary resolved on `env.PATH` (the isolated packed installation) and
+ * returns the process outcome without throwing on a non-zero exit, so both
+ * successful and blocked/gate-rejected invocations are assertable.
+ */
+export function runWorkflowBridge(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  args: readonly string[],
+): WorkflowBridgeRun {
+  const result = spawnSync("goulart", ["workflow", ...args], {
+    cwd,
+    encoding: "utf8",
+    env,
+    timeout: 240_000,
+  });
+  if (result.error !== undefined) {
+    // A spawn failure is a harness/setup problem, not an operation outcome.
+    throw result.error;
+  }
+  return {
+    exitCode: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+/**
+ * Invokes one successful `goulart workflow` operation through the isolated
+ * packed binary and returns the parsed contract-version-1 envelope, asserting
+ * exit code 0, the matching operation, `ok: true`, and the absence of an
+ * error. The task 8.9 workflow-bridge E2E flows share this entry point.
+ */
+export function invokeWorkflowBridge<T = unknown>(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  operation: string,
+  args: readonly string[],
+): WorkflowBridgeEnvelope<T> {
+  const run = runWorkflowBridge(env, cwd, args);
+  expect(
+    run.exitCode,
+    `workflow ${operation} must exit 0 (stderr: ${run.stderr})`,
+  ).toBe(0);
+  let envelope: WorkflowBridgeEnvelope<T>;
+  try {
+    envelope = JSON.parse(run.stdout) as WorkflowBridgeEnvelope<T>;
+  } catch {
+    throw new Error(
+      `workflow ${operation} did not return a JSON envelope: ${run.stdout}`,
+    );
+  }
+  expect(envelope.contractVersion).toBe(1);
+  expect(envelope.operation).toBe(operation);
+  expect(envelope.ok).toBe(true);
+  expect(envelope.error).toBeUndefined();
+  return envelope;
+}
+
+/**
+ * Resolves the installed backend binary (`bin/openspec.js`) inside the
+ * isolated packed installation — the runtime module graph the engine itself
+ * resolves — for E2E fixture setup that predates bridge operations (store
+ * registration). The isolated prefix never exposes an `openspec` executable,
+ * so the dependency tree location is the only resolution path.
+ */
+export function resolveInstalledBackendBinary(
+  packaged: PackedIsolatedCli,
+): string {
+  const candidates = [
+    join(
+      packaged.packagedPackageDir,
+      "node_modules",
+      "@fission-ai",
+      "openspec",
+      "bin",
+      "openspec.js",
+    ),
+    join(
+      packaged.prefix,
+      "lib",
+      "node_modules",
+      "@fission-ai",
+      "openspec",
+      "bin",
+      "openspec.js",
+    ),
+  ];
+  const found = candidates.find((candidate) => existsSync(candidate));
+  expect(
+    found,
+    "the isolated install must carry the backend dependency tree",
+  ).toBeDefined();
+  return found as string;
+}
+
+/**
+ * Environment whose backend global XDG directories (store registry and
+ * global config) are isolated inside the work root, so E2E store
+ * registrations never read or write machine-global state.
+ */
+export function isolatedBackendXdgEnv(
+  env: NodeJS.ProcessEnv,
+  workRoot: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    XDG_DATA_HOME: join(workRoot, "xdg-data"),
+    XDG_CONFIG_HOME: join(workRoot, "xdg-config"),
+  };
+}
+
+/**
+ * Registers one store root as a backend store through the installed backend
+ * dependency (fixture setup; the bridge itself exposes store discovery only).
+ * The registration metadata lives inside the store root and the isolated XDG
+ * data directory — never machine-global state.
+ */
+export function registerIsolatedStore(
+  env: NodeJS.ProcessEnv,
+  backendBinary: string,
+  storeRoot: string,
+  storeId: string,
+): void {
+  const result = spawnSync(
+    process.execPath,
+    [
+      backendBinary,
+      "store",
+      "register",
+      storeRoot,
+      "--id",
+      storeId,
+      "--yes",
+      "--json",
+    ],
+    {
+      cwd: storeRoot,
+      encoding: "utf8",
+      env,
+      timeout: 120_000,
+    },
+  );
+  if (result.error !== undefined) {
+    throw result.error;
+  }
+  expect(
+    result.status,
+    `store registration must succeed (stderr: ${result.stderr})`,
+  ).toBe(0);
+}
+
+/** The fixture capability synchronized by the completed-archive E2E fixture. */
+export const E2E_ARCHIVE_FIXTURE_CAPABILITY = "e2e-archive-capability";
+
+/**
+ * Seeds the completed-change fixture for the bridge archive E2E route: every
+ * planning artifact plus the three canonical review artifacts carrying the
+ * recorded, permitting marker contract (APPROVE plan-review with ACCEPTED
+ * human disposition, clean APPROVE code-review, fresh zero-warning PASS
+ * verify, all tasks complete, and one strictly valid delta spec). The change
+ * directory must already exist (the bridge `create` operation scaffolds it).
+ *
+ * Fixture content verified against the real OpenSpec 1.13.0 backend: strict
+ * change validation passes, the status graph reports every artifact done, and
+ * the single archive operation synchronizes the main spec internally.
+ */
+export function seedCompletedArchiveFixture(
+  repoRoot: string,
+  changeName: string,
+): void {
+  const changeRoot = join(repoRoot, "openspec", "changes", changeName);
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/proposal.md`,
+    [
+      "# Proposal",
+      "",
+      "## Why",
+      "",
+      "The bridge archive E2E route needs a completed, strictly valid change to prove the engine-backed archive flow end to end.",
+      "",
+      "## What Changes",
+      "",
+      "- Add a completed fixture change that exercises the full lifecycle evidence contract.",
+      "",
+      "## Capabilities",
+      "",
+      "### New Capabilities",
+      "",
+      `- \`${E2E_ARCHIVE_FIXTURE_CAPABILITY}\`: the fixture capability used by the bridge archive E2E route.`,
+      "",
+      "## Impact",
+      "",
+      "None beyond this temporary test repository.",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/specs/${E2E_ARCHIVE_FIXTURE_CAPABILITY}/spec.md`,
+    [
+      "## Purpose",
+      "",
+      "Provides the fixture capability used by the bridge archive E2E route to prove spec synchronization inside the single archive operation.",
+      "",
+      "## ADDED Requirements",
+      "",
+      "### Requirement: Fixture capability records completion",
+      "The system SHALL record the fixture change as complete once every lifecycle evidence marker is recorded.",
+      "",
+      "#### Scenario: Fixture is complete",
+      "- **WHEN** every planning and review artifact carries its recorded evidence",
+      "- **THEN** the lifecycle decision reports the change archive-ready",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/design.md`,
+    [
+      "# Design",
+      "",
+      "## Context",
+      "",
+      "The fixture exercises the lifecycle evidence contract end to end.",
+      "",
+      "## Decisions",
+      "",
+      "- Record permitting markers in the plan-review, code-review, and verify artifacts.",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/test-plan.md`,
+    [
+      "# Test Plan",
+      "",
+      "| ID | Scenario | Type |",
+      "|---|---|---|",
+      "| TP-001 | Fixture is complete | AUTOMATED |",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/tasks.md`,
+    [
+      "# Implementation Tasks",
+      "",
+      "- [x] 1.1 Write the failing test first",
+      "- [x] 1.2 Implement the minimal behavior",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/plan-review.md`,
+    [
+      "# Plan Review",
+      "",
+      "**Review Mode:** Independent",
+      "",
+      "## Verdict",
+      "",
+      "**APPROVE**",
+      "",
+      "## Required Changes",
+      "",
+      "None.",
+      "",
+      "**Review Freshness:** FRESH",
+      "",
+      "## Human Decision",
+      "",
+      "**STATUS:** ACCEPTED",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/code-review.md`,
+    [
+      "# Code Review",
+      "",
+      "**Review Mode:** Independent",
+      "",
+      "## Verdict",
+      "",
+      "**APPROVE**",
+      "",
+      "## Required Changes",
+      "",
+      "None.",
+      "",
+    ].join("\n"),
+  );
+  writeRepositoryFile(
+    repoRoot,
+    `openspec/changes/${changeName}/verify.md`,
+    [
+      "# Verify",
+      "",
+      "## Decision",
+      "",
+      "**DECISION:** PASS",
+      "",
+      "**Blocking Finding Count:** 0",
+      "",
+      "**Warning Count:** 0",
+      "",
+      "### Code Review Staleness",
+      "",
+      "**Freshness Result:** FRESH",
+      "",
+    ].join("\n"),
   );
 }
 
