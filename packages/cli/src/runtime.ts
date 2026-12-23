@@ -4,6 +4,7 @@ import {
   promptsAgentPrompter,
   type AgentPrompter,
 } from "./agent-selection.js";
+import { createWorkflowEngineResolver } from "./engine-resolution.js";
 import { formatCliError } from "./errors.js";
 import {
   buildInitCommand,
@@ -22,10 +23,7 @@ import {
   SUPPORTED_NODE_RANGE,
   readPackageVersion,
 } from "./metadata.js";
-import {
-  buildWorkflowCommand,
-  createWorkflowService,
-} from "./workflow-bridge.js";
+import { buildWorkflowCommand } from "./workflow-bridge.js";
 
 /**
  * Public CLI runtime for the published `goulart` binary.
@@ -36,7 +34,8 @@ import {
  * package entrypoint wires the returned exit code to the real process.
  * Command metadata lives in `metadata.ts`; usage errors are centrally
  * formatted in `errors.ts`; the `workflow` command group is composed in
- * `workflow-bridge.ts`; the `init` command is composed in `init.ts` and its
+ * `workflow-bridge.ts` with its configuration-driven engine resolution in
+ * `engine-resolution.ts`; the `init` command is composed in `init.ts` and its
  * initialization steps run through the orchestration seam (the default
  * orchestration is `init-orchestration.ts`: authoritative configuration,
  * adapter installation, and engine-delegated backend preparation).
@@ -50,9 +49,13 @@ export interface CliRunDeps {
   /** stderr writer; defaults to process.stderr.write. */
   readonly stderr?: (chunk: string) => void;
   /**
-   * Workflow engine used by `goulart workflow` operations. Unspecified
-   * engines fall back to the default engine composed by the bridge; tests
-   * substitute a backend-neutral mock through this seam.
+   * Workflow engine used by `goulart workflow` operations. An injected
+   * engine takes precedence over the configuration-driven selection and
+   * is the test substitution seam (tests substitute a backend-neutral
+   * mock through it); when absent, every operation resolves the engine
+   * from the authoritative `.goulart/config.yaml` discovered from the
+   * invocation's `--dir`/cwd, falling back to the default engine when no
+   * configuration exists.
    */
   readonly workflowEngine?: WorkflowEngine;
   /**
@@ -167,7 +170,10 @@ export function createCliProgram(
   for (const command of CLI_COMMANDS) {
     if (command.name === "workflow") {
       buildWorkflowCommand(program, {
-        service: createWorkflowService(deps.workflowEngine),
+        // The engine is resolved per invocation: the injected engine when
+        // present, otherwise the engine selected by the authoritative
+        // configuration discovered from the invocation's --dir/cwd.
+        resolveEngine: createWorkflowEngineResolver(deps.workflowEngine),
         stdout,
         stderr,
         markFailed: () => {

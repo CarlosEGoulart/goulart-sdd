@@ -7,13 +7,12 @@ import {
   errorEnvelope,
   loadGoulartConfig,
   successEnvelope,
-  type WorkflowEngine,
   type WorkflowEnvelope,
   type WorkflowScope,
   type WorkflowScopeInput,
 } from "@goulart-sdd/core";
-import { OpenSpecEngine } from "@goulart-sdd/openspec-engine";
 import { formatPlainCliError } from "./errors.js";
+import type { WorkflowEngineResolver } from "./engine-resolution.js";
 import { WORKFLOW_COMMAND_DESCRIPTION } from "./metadata.js";
 import {
   WORKFLOW_OPERATIONS,
@@ -42,9 +41,21 @@ import {
  * blocked archive performs no backend mutation. Lifecycle policy itself
  * stays in core; the bridge adds no policy of its own.
  *
+ * The workflow engine is resolved once per invocation through the injected
+ * resolver (`engine-resolution.ts`): an injected engine (the test
+ * substitution seam) takes precedence; otherwise the authoritative
+ * `.goulart/config.yaml` discovered from the invocation's starting
+ * directory selects the engine through the engine package's public
+ * contract, and an unsupported configured engine fails with the structured
+ * `UNSUPPORTED_WORKFLOW_ENGINE` error before any backend operation runs.
+ * When no configuration exists in the ancestry, the default engine is
+ * composed instead, so an uninitialized repository keeps reporting the
+ * structured `NO_SCOPE` scope error.
+ *
  * The bridge is backend-neutral: it never references a concrete workflow
- * backend beyond composing the default engine through the engine package's
- * public contract, and tests substitute a backend-neutral mock engine.
+ * backend — engine composition happens only through the injected resolver,
+ * which reaches the engine package through its public contract — and tests
+ * substitute a backend-neutral mock engine.
  */
 
 /**
@@ -161,28 +172,21 @@ const WORKFLOW_OPERATION_FAILED_ERROR_CODE = "WORKFLOW_OPERATION_FAILED";
 
 /** The output and failure-reporting ports of one bridge invocation. */
 export interface WorkflowBridgeDeps {
-  /** The core workflow service every executable operation delegates to. */
-  readonly service: WorkflowService;
+  /**
+   * Resolves the workflow engine for one invocation from the invocation's
+   * starting directory (the explicit `--dir` root, or the process current
+   * directory when `--dir` is absent): the injected engine takes
+   * precedence, otherwise the authoritative `.goulart/config.yaml`
+   * discovered from the starting directory selects the engine, falling
+   * back to the default engine when no configuration exists.
+   */
+  readonly resolveEngine: WorkflowEngineResolver;
   /** stdout writer; successful envelopes are printed here. */
   readonly stdout: (chunk: string) => void;
   /** stderr writer; error envelopes and actionable errors are printed here. */
   readonly stderr: (chunk: string) => void;
   /** Reports that the current invocation failed and must exit non-zero. */
   readonly markFailed: () => void;
-}
-
-/**
- * Builds the workflow service for one invocation.
- *
- * An injected engine (the test substitution seam) is used when present;
- * otherwise the default engine is composed here through the engine package's
- * public contract. Configuration-driven engine selection is composed by the
- * initialization flow, which owns reading the authoritative project config.
- */
-export function createWorkflowService(
-  engine?: WorkflowEngine,
-): WorkflowService {
-  return new WorkflowService(engine ?? new OpenSpecEngine());
 }
 
 /**
@@ -283,12 +287,19 @@ async function executeOperation(
   }
 
   try {
+    // The engine is resolved once per invocation for the invocation's
+    // starting directory: an injected engine takes precedence, otherwise
+    // the authoritative configuration discovered from the starting
+    // directory selects the engine (an unsupported configured engine
+    // fails here, before any backend operation runs).
+    const startDir = request.options.dir ?? process.cwd();
+    const service = new WorkflowService(deps.resolveEngine(startDir));
     // The explicit scope is resolved once per invocation and the same
     // resolved scope is propagated to the operation.
-    const scope = await deps.service.resolveScope(
+    const scope = await service.resolveScope(
       scopeInputFromOptions(request.options),
     );
-    const data = await executor(deps.service, scope, request);
+    const data = await executor(service, scope, request);
     deps.stdout(formatEnvelope(successEnvelope(operation, data)));
   } catch (error) {
     deps.stderr(formatEnvelope(toOperationError(operation, error)));

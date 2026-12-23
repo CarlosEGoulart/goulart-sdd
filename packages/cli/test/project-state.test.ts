@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -468,6 +469,189 @@ describe("Goulart project-state ownership boundaries (task 7.8)", () => {
       expect(reinit.stderr).toBe("");
       expect(confirmation.requests).toHaveLength(0);
       expect(await snapshotRepositoryTree(repository)).toEqual(stateBefore);
+    },
+    30_000,
+  );
+
+  // ---------------------------------------------------------------------
+  // Hand-editability of the authoritative configuration through the real
+  // CLI surface (project-state "Goulart configuration is authoritative"
+  // and "Hand-editable"; task 9.8 / TP-108 human semantic evaluation
+  // correction). The workflow bridge resolves the engine from the
+  // discovered `.goulart/config.yaml` on every invocation: a hand-edited
+  // unsupported engine is rejected with the structured stable error and
+  // no mutation, the valid `openspec` config keeps selecting the
+  // configured engine, and the discovery starts at the requested `--dir`
+  // and walks ancestors.
+  // ---------------------------------------------------------------------
+
+  /** The hand-edited config content selecting the given workflow engine. */
+  function handEditedConfig(workflowEngine: string): string {
+    return [
+      "schema: goulart-sdd",
+      "agent: opencode",
+      `adapterVersion: ${OPENCODE_ADAPTER_VERSION}`,
+      `workflowEngine: ${workflowEngine}`,
+      "",
+    ].join("\n");
+  }
+
+  it(
+    "handEditedUnsupportedEngineIsRespected",
+    async () => {
+      // project-state "Hand-editable" + "Goulart configuration is
+      // authoritative": a developer hand-edits `.goulart/config.yaml` to
+      // select an unsupported engine; the workflow bridge respects the
+      // edit instead of silently composing the default engine — the
+      // operation fails with the structured, stable
+      // UNSUPPORTED_WORKFLOW_ENGINE error and performs no mutation. This
+      // is the regression evidence for the task 9.8 (TP-108) human
+      // semantic evaluation FAIL: the command used to return the success
+      // envelope with `backend.name: openspec` despite the edited config.
+      const repository = await initializeRepository();
+
+      // The baseline: before the hand edit, the initialized repository's
+      // context resolves through the configured engine.
+      const baseline = await runGoulart(
+        ["workflow", "context", "--dir", repository],
+        { cwd: repository },
+      );
+      expect(baseline.exitCode).toBe(0);
+      expect(baseline.stderr).toBe("");
+
+      // The hand edit selects an unsupported engine.
+      const configPath = join(
+        repository,
+        GOULART_CONFIG_DIRECTORY,
+        GOULART_CONFIG_FILENAME,
+      );
+      const unsupportedConfig = handEditedConfig("unsupported-engine");
+      await writeFile(configPath, unsupportedConfig, "utf8");
+      const stateBefore = await snapshotRepositoryTree(repository);
+
+      // The bridge respects the edited configuration: the operation fails
+      // with the structured stable error on stderr and a non-zero exit,
+      // and the error names the unsupported engine and the supported set.
+      const run = await runGoulart(
+        ["workflow", "context", "--dir", repository],
+        { cwd: repository },
+      );
+      expect(run.exitCode).not.toBe(0);
+      expect(run.stdout).toBe("");
+      const envelope = JSON.parse(run.stderr) as {
+        contractVersion: number;
+        operation: string;
+        ok: boolean;
+        data?: unknown;
+        error?: { code: string; message: string };
+      };
+      expect(envelope).toMatchObject({
+        contractVersion: 1,
+        operation: "context",
+        ok: false,
+        error: { code: "UNSUPPORTED_WORKFLOW_ENGINE" },
+      });
+      expect(envelope.data).toBeUndefined();
+      expect(envelope.error?.message).toContain("unsupported-engine");
+      expect(envelope.error?.message).toContain("openspec");
+
+      // No mutation: the failed invocation leaves the edited config and
+      // every other managed file byte-identical.
+      expect(await readFile(configPath, "utf8")).toBe(unsupportedConfig);
+      expect(await snapshotRepositoryTree(repository)).toEqual(stateBefore);
+    },
+    30_000,
+  );
+
+  it(
+    "handEditedOpenspecConfigSelectsConfiguredEngine",
+    async () => {
+      // The same hand-edit flow with the valid `openspec` engine keeps
+      // selecting the configured engine through the configuration-driven
+      // selection: the context envelope reports the backend identity of
+      // the engine named in the hand-edited authoritative configuration.
+      const repository = await initializeRepository();
+
+      const configPath = join(
+        repository,
+        GOULART_CONFIG_DIRECTORY,
+        GOULART_CONFIG_FILENAME,
+      );
+      await writeFile(
+        configPath,
+        handEditedConfig(DEFAULT_WORKFLOW_ENGINE),
+        "utf8",
+      );
+
+      const run = await runGoulart(
+        ["workflow", "context", "--dir", repository],
+        { cwd: repository },
+      );
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toBe("");
+      const envelope = JSON.parse(run.stdout) as {
+        contractVersion: number;
+        operation: string;
+        ok: boolean;
+        data: {
+          rootPath: string;
+          backend: { name: string; version: string };
+        };
+      };
+      expect(envelope).toMatchObject({
+        contractVersion: 1,
+        operation: "context",
+        ok: true,
+      });
+      expect(envelope.data.rootPath).toBe(repository);
+      expect(envelope.data.backend).toEqual({
+        name: "openspec",
+        version: "1.13.0",
+      });
+    },
+    30_000,
+  );
+
+  it(
+    "authoritativeConfigIsDiscoveredFromAncestorsOfTheRequestedDirectory",
+    async () => {
+      // The authoritative configuration search starts at the requested
+      // `--dir` and walks ancestors until `.goulart/config.yaml` is found:
+      // an operation against a nested directory is still governed by the
+      // repository-root configuration — the hand-edited unsupported
+      // engine fails with the same structured stable error instead of
+      // composing the default engine for the nested directory.
+      const repository = await initializeRepository();
+      await writeFile(
+        join(
+          repository,
+          GOULART_CONFIG_DIRECTORY,
+          GOULART_CONFIG_FILENAME,
+        ),
+        handEditedConfig("unsupported-engine"),
+        "utf8",
+      );
+      const nested = join(repository, "planning", "area");
+      await mkdir(nested, { recursive: true });
+
+      const run = await runGoulart(
+        ["workflow", "context", "--dir", nested],
+        { cwd: repository },
+      );
+      expect(run.exitCode).not.toBe(0);
+      expect(run.stdout).toBe("");
+      const envelope = JSON.parse(run.stderr) as {
+        contractVersion: number;
+        operation: string;
+        ok: boolean;
+        error?: { code: string };
+      };
+      expect(envelope).toMatchObject({
+        contractVersion: 1,
+        operation: "context",
+        ok: false,
+        error: { code: "UNSUPPORTED_WORKFLOW_ENGINE" },
+      });
     },
     30_000,
   );
