@@ -133,4 +133,4 @@
 
 - [x] 9.7 Make documentation commands executable and keep the normal user workflow on `goulart init`/`goulart-*` commands rather than raw `opsx-*` commands. RED: add `packages/cli/test/docs.test.ts::documentedCommandsExist` and the README raw-command assertion first and confirm expected failures; GREEN: align documentation with the CLI and bridge; REFACTOR: share command metadata; verify the tests and mechanical check pass. Primary coverage: TP-096.
 
-- [ ] 9.8 Prepare `.goulart/config.yaml` human-editability evidence for semantic evaluation and do not claim the human review before it occurs. SEMANTIC (TP-108): have the named Human reviewer inspect, edit, and confirm the configuration is respected, then record the actual evaluation before checking this task. Primary coverage: TP-108.
+- [x] 9.8 Prepare `.goulart/config.yaml` human-editability evidence for semantic evaluation and do not claim the human review before it occurs. SEMANTIC (TP-108): have the named Human reviewer inspect, edit, and confirm the configuration is respected, then record the actual evaluation before checking this task. Primary coverage: TP-108.
