@@ -1,0 +1,12 @@
+{
+  "contractVersion": 1,
+  "operation": "context",
+  "ok": false,
+  "error": {
+    "code": "NO_SCOPE",
+    "message": "No authoritative planning root was found for the requested scope.",
+    "details": {
+      "requestedRoot": "/workspaces/does-not-exist"
+    }
+  }
+}

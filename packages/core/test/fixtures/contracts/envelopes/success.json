@@ -1,0 +1,23 @@
+{
+  "contractVersion": 1,
+  "operation": "context",
+  "ok": true,
+  "data": {
+    "rootPath": "/workspaces/goulart-sdd",
+    "storeId": "repo",
+    "planningHome": {
+      "kind": "repo",
+      "root": "/workspaces/goulart-sdd",
+      "changesDir": "/workspaces/goulart-sdd/openspec/changes"
+    },
+    "projectContext": "Goulart SDD is an opinionated Spec-Driven Development methodology built on top of the official OpenSpec engine.",
+    "rules": {
+      "specs": ["Use SHALL or MUST for normative requirements; avoid SHOULD/MAY for required behavior."],
+      "tasks": ["Keep each implementation task small and focused enough to complete in one coding-agent session."]
+    },
+    "backend": {
+      "name": "openspec",
+      "version": "1.13.0"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "goulart-sdd",
+  "version": "0.2.0",
+  "private": false,
+  "description": "Installable Goulart SDD command-line interface",
+  "type": "module",
+  "bin": {
+    "goulart": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "files": [
+    "dist/",
+    "assets/methodology/commands/",
+    "assets/methodology/skills/",
+    "assets/opencode/",
+    "assets/openspec/schemas/goulart-sdd/"
+  ],
+  "scripts": {
+    "build": "tsup --config ../../tsup.config.ts",
+    "prepack": "node ../../scripts/prepare-pack-assets.mjs && tsup --config ../../tsup.config.ts --silent",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fission-ai/openspec": "1.13.0",
+    "commander": "14.0.3",
+    "prompts": "2.4.2",
+    "yaml": "2.9.1"
+  }
+}

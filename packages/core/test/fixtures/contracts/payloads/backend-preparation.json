@@ -1,0 +1,12 @@
+{
+  "rootPath": "/workspaces/goulart-sdd",
+  "schemaName": "goulart-sdd",
+  "managedFiles": [
+    "openspec/config.yaml",
+    "openspec/schemas/goulart-sdd/schema.yaml",
+    "openspec/schemas/goulart-sdd/templates/proposal.md",
+    "openspec/schemas/goulart-sdd/templates/design.md",
+    "openspec/schemas/goulart-sdd/templates/tasks.md"
+  ],
+  "contextPreserved": true
+}

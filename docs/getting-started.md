@@ -1,42 +1,87 @@
 # Getting Started with Goulart SDD
 
-A practical guide to using the current strict Goulart SDD workflow in this repository.
+A practical guide to initializing Goulart SDD in your own repository and running the full lifecycle with your coding agent.
+
+This guide targets any git repository other than the Goulart SDD repository itself: every step below runs against the published `goulart-sdd` package, never against workspace sources.
 
 ## What You Need
 
-**OpenSpec CLI** — the official OpenSpec engine. Install globally:
+- **Node.js `>=20.19.0`** — the supported runtime baseline for the CLI.
+- **A git repository** — `goulart init` validates that the target directory is one.
+- **A supported coding agent** — OpenCode is the reference adapter and the only functional adapter in v0.2. The other listed agents (Claude Code, Codex, Cursor, generic) are experimental placeholders: `goulart init` rejects them instead of silently falling back to a default.
+- **No separate OpenSpec installation** — the published package installs its pinned OpenSpec backend dependency (`@fission-ai/openspec` at exact version `1.13.0`) automatically as a runtime dependency. You never install, upgrade, or manage OpenSpec yourself.
 
+## 1. Install and Initialize
+
+One-shot initialization (recommended):
+
+```bash
+npx goulart-sdd init
 ```
-npm install -g @fission-ai/openspec@latest
+
+Or install the CLI globally and initialize explicitly:
+
+```bash
+npm install -g goulart-sdd
+goulart init
 ```
 
-**OpenCode** — the current first reference coding-agent adapter. OpenCode is the first adapter; the methodology and schema are agent-agnostic. Install OpenCode using its official supported installation method.
+Useful `init` options:
 
-**This repository** — already configured with the `goulart-sdd` schema, adapter entry points, and methodology documentation.
-
-## Current Repository Setup
-
-This repository contains all required Goulart SDD pieces:
-
-| Path | Purpose |
+| Option | Purpose |
 |---|---|
-| `openspec/config.yaml` | Project config selecting `schema: goulart-sdd` |
-| `openspec/schemas/goulart-sdd/` | Custom schema, templates, and instructions |
-| `.opencode/commands/goulart-*` | Command entry points (thin delegation to skills) |
-| `.opencode/skills/goulart-*` | Skills implementing methodology sequencing |
-| `docs/methodology.md` | Canonical human-readable methodology reference |
+| `--dir <path>` | Initialize the git repository at this directory instead of the current one. |
+| `--agent <id>` | Initialize with this coding agent and skip the selection prompt (for example `--agent opencode`). |
 
-The project config selects `schema: goulart-sdd`. Run examples from the repository root where OpenSpec can resolve the `openspec/` directory.
+### Agent Selection
 
-## First Change Walkthrough
+Without `--agent`, the initializer presents the supported agents and asks which one you use. OpenCode is auto-detected when available; the experimental placeholders are presented but rejected because they have no installed adapter. Your selection is recorded in the authoritative configuration and is not silently defaulted.
 
-This walkthrough uses the change name `add-example-feature` to show the full planning lifecycle.
+### Safe and Idempotent
+
+Initialization is safe to re-run:
+
+- a clean re-init reconciles managed files byte-identically;
+- modified managed files (Goulart config, adapter assets, backend assets) prompt for confirmation instead of being silently overwritten;
+- user-authored backend `context`, `rules`, and `operations` are preserved;
+- backend preparation reconciles assets directly and never runs destructive backend initialization against an existing root.
+
+## 2. What Init Installs
+
+```text
+.goulart/
+  config.yaml                     Goulart-owned: authoritative project state
+.opencode/
+  commands/goulart-*.md           OpenCode adapter-owned: lifecycle commands
+  skills/goulart-*/               OpenCode adapter-owned: lifecycle skills
+openspec/
+  config.yaml                     Backend-owned: OpenSpec engine state
+  schemas/goulart-sdd/            Backend-owned: Goulart schema and templates
+  specs/                          Backend-owned: main specification store
+  changes/                        Backend-owned: change artifacts and archive
+```
+
+Ownership boundaries:
+
+- **`.goulart/config.yaml` is authoritative.** It records the `schema` (`goulart-sdd`), the selected `agent`, the `adapterVersion`, and the `workflowEngine` (`openspec`). It — not the backend configuration — selects the engine and the adapter.
+- **The adapter runtime** installs the five `goulart-*` commands and skills your coding agent uses.
+- **The `openspec/` tree is backend-owned state**, created and reconciled exclusively by the workflow engine. Treat it as an implementation detail of the v0.2 backend, not as a user-facing surface.
+
+### Bridge and install behavior
+
+The installed skills invoke backend operations through a version-pinned bridge: `npx --yes goulart-sdd@0.2.0 workflow ...`. This locator keeps working after the one-shot `npx` initializer exits — no global `goulart` binary and no global OpenSpec executable is required anywhere in the flow.
+
+`goulart workflow` is a machine-oriented integration bridge: a versioned JSON contract used by the installed skills and future adapters. It is **not** the recommended human entry point. You work through the `goulart-*` commands in your coding agent; raw upstream OpenSpec commands are development escape hatches that may bypass Goulart gates and are never required for the normal workflow.
+
+## 3. Run Your First Change
+
+Open your coding agent in the initialized repository and start your first change:
+
+```text
+/goulart-plan my-first-change
+```
 
 ### 1. Initial Planning
-
-```
-/goulart-plan add-example-feature
-```
 
 The initial planning phase creates or continues:
 
@@ -52,8 +97,8 @@ Then it **MUST STOP**.
 
 ### 2. Independent Plan Review
 
-```
-/goulart-review plan add-example-feature
+```text
+/goulart-review plan my-first-change
 ```
 
 Run this in a fresh or separate review context when possible. The review evaluates proposal, specs, and design for consistency, compliance, quality, feasibility, scope, and testability.
@@ -84,8 +129,8 @@ Do not treat reviewer APPROVE as automatic human acceptance. The human decision 
 
 ### 4. Continue Planning with goulart-plan
 
-```
-/goulart-plan add-example-feature
+```text
+/goulart-plan my-first-change
 ```
 
 **This is the same command.** It is state-aware. When the plan-review gate permits continuation, it creates or continues:
@@ -101,8 +146,8 @@ Then it **MUST STOP**.
 
 ### 5. Implement One Task
 
-```
-/goulart-apply add-example-feature
+```text
+/goulart-apply my-first-change
 ```
 
 Each invocation handles **one task**:
@@ -114,105 +159,104 @@ Each invocation handles **one task**:
 5. Reports the result
 6. Stops
 
-Run `/goulart-apply add-example-feature` again for the next task. When all tasks are complete, `goulart-apply` stops and directs you to `/goulart-review code add-example-feature`.
+Run `/goulart-apply my-first-change` again for the next task. When all tasks are complete, `goulart-apply` stops and directs you to `/goulart-review code my-first-change`.
 
-## What Happens After Implementation
+## 4. After Implementation
 
-After all tasks are complete, the remaining lifecycle stages are:
-
-```
-/goulart-review code add-example-feature
+```text
+/goulart-review code my-first-change
 ```
 
 Independent code review with findings, verdicts, and human triage where findings exist.
 
-```
-/goulart-verify add-example-feature
+```text
+/goulart-verify my-first-change
 ```
 
 Final verification audit producing a DECISION: PASS, PASS_WITH_WARNINGS, or FAIL.
 
-```
-/goulart-archive add-example-feature
+```text
+/goulart-archive my-first-change
 ```
 
-Archive eligibility check consuming the verify result. Delegates to upstream OpenSpec archive when eligible.
+Archive eligibility check consuming the verify result.
 
 Each stage has its own gates and STOP conditions. See [docs/methodology.md](methodology.md) for full review, verification, and archive semantics.
 
+### Archive Is Engine-Backed
+
+`/goulart-archive` delegates the archive operation to the workflow engine, which performs the OpenSpec archive and spec synchronization in a single engine-backed operation after the Goulart archive gate, task completion, and strict validation checks pass. The installed runtime does not depend on any upstream OpenSpec skill, and no raw upstream command is ever required to archive a change.
+
 ## Walkthrough Diagram
 
-```
-/goulart-plan add-example-feature
+```text
+/goulart-plan my-first-change
         |
         v
- proposal → specs → design
+ proposal -> specs -> design
         |
         v
-   STOP #1 ─── PLAN REVIEW REQUIRED
+   STOP #1 --- PLAN REVIEW REQUIRED
         |
         v
-/goulart-review plan add-example-feature
+/goulart-review plan my-first-change
         |
         v
  HUMAN DISPOSITION (ACCEPTED / REVISE / OVERRIDDEN)
         |
         v
-/goulart-plan add-example-feature  (same command, state-aware)
+/goulart-plan my-first-change  (same command, state-aware)
         |
         v
- test-plan → tasks
+ test-plan -> tasks
         |
         v
-   STOP #2 ─── PLANNING COMPLETE
+   STOP #2 --- PLANNING COMPLETE
         |
         v
-/goulart-apply add-example-feature
+/goulart-apply my-first-change
         |
         v
- ONE TASK → STOP  (repeat per invocation)
+ ONE TASK -> STOP  (repeat per invocation)
         |
         v
  when all tasks complete
         |
         v
-/goulart-review code → /goulart-verify → /goulart-archive
+/goulart-review code -> /goulart-verify -> /goulart-archive
 ```
 
-## Goulart-Compliant vs Raw OpenSpec
+## Removal and Uninstall
 
-**Goulart-compliant execution** uses the `goulart-*` entry points and honors their STOPs, review gates, human decisions, and verification rules.
+v0.2 intentionally ships **no automated uninstall command**. Removal is deferred: v0.2 cannot safely distinguish user-modified adapter, configuration, schema, template, and change artifacts, so automated deletion risks data loss. A future release will define provenance-aware removal and migration behavior.
 
-| Command | Goulart-compliant |
-|---|---|
-| `/goulart-plan` | Yes |
-| `/goulart-review` | Yes |
-| `/goulart-apply` | Yes |
-| `/goulart-verify` | Yes |
-| `/goulart-archive` | Yes |
+If you need to remove the v0.2 runtime manually, the installed paths are:
 
-**Raw OpenSpec commands** remain available as escape hatches:
+```text
+.goulart/                              Goulart core state
+.opencode/commands/goulart-*.md        OpenCode adapter commands
+.opencode/skills/goulart-*/            OpenCode adapter skills
+openspec/                              backend state and change artifacts
+```
 
-| Command | Goulart-compliant |
-|---|---|
-| `/opsx-propose` | No — may bypass Goulart sequencing |
-| `/opsx-apply` | No — may bypass Goulart gates |
-| `/opsx-archive` | No — may bypass Goulart verification |
-| `openspec ...` | No — raw execution |
+Removal guidance:
 
-Raw OpenSpec is not disabled. It remains an escape hatch. However, raw execution that bypasses Goulart gates must NOT be represented as Goulart-compliant execution. For example, raw `/opsx-propose` may generate the entire planning artifact set at once, bypassing the mandatory first STOP and plan-review handoff.
+- Review `openspec/changes/` before removal: it may contain in-progress change artifacts that are yours.
+- Do not delete files you have modified without reviewing them; user-authored backend `context`/`rules` and any custom content live alongside the managed assets.
+- Removing the globally installed CLI (`npm uninstall -g goulart-sdd`, if you installed it) is independent of the project files above.
 
 ## Common Mistakes
 
 | Mistake | Why it is wrong |
 |---|---|
+| Installing or managing OpenSpec separately | The published package installs the pinned backend dependency automatically; a second installation is unnecessary and can drift. |
 | Running `/goulart-plan` once and expecting implementation to start | The first invocation stops after design. Plan review and human disposition are required before continuing. |
 | Skipping plan-review after the first STOP | Plan review is mandatory. Test-plan and tasks are not generated without a permitting review and human gate. |
 | Treating reviewer APPROVE as human ACCEPTED | The reviewer verdict and human disposition are separate steps. APPROVE alone does not authorize continuation. |
 | Inventing `/goulart-continue` or `/goulart-resume` | There is no such command. The same `goulart-plan` entry point is state-aware and is invoked again after the review/human gate. |
 | Expecting the second `goulart-plan` call to implement code | Planning creates test-plan and tasks, then stops. Implementation uses `goulart-apply`. |
 | Running one `goulart-apply` and expecting all tasks to finish | Each invocation handles one task. Run it again for the next task. |
-| Using raw `/opsx-propose` and calling the result Goulart-compliant | Raw OpenSpec may bypass Goulart sequencing and gates. The result is not Goulart-compliant. |
+| Using `goulart workflow` as your human workflow | It is the machine-oriented bridge for the installed skills, not the recommended human entry point. |
 | Treating a different model alone as independent review | Cross-model review is optional. Different model does not equal independence. Separate context does. |
 
 ## Fresh Review Context
@@ -227,7 +271,5 @@ Cross-model review is optional. A different model alone does not establish indep
 
 ## Further Reading
 
+- [README](../README.md) — product landing page, command reference, and architecture
 - [docs/methodology.md](methodology.md) — canonical methodology reference
-- [docs/getting-started.md](getting-started.md) — this guide
-- [openspec/config.yaml](../openspec/config.yaml) — project configuration
-- [openspec/schemas/goulart-sdd/](../openspec/schemas/goulart-sdd/) — custom schema

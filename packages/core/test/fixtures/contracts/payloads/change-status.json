@@ -1,0 +1,50 @@
+{
+  "name": "v0-2-cli-installer",
+  "schemaName": "goulart-sdd",
+  "planningHome": {
+    "kind": "repo",
+    "root": "/workspaces/goulart-sdd",
+    "changesDir": "/workspaces/goulart-sdd/openspec/changes"
+  },
+  "changeRoot": "/workspaces/goulart-sdd/openspec/changes/v0-2-cli-installer",
+  "artifactPaths": {
+    "proposal": {
+      "outputPath": "proposal.md",
+      "resolvedOutputPath": "/workspaces/goulart-sdd/openspec/changes/v0-2-cli-installer/proposal.md",
+      "existingOutputPaths": [
+        "/workspaces/goulart-sdd/openspec/changes/v0-2-cli-installer/proposal.md"
+      ]
+    },
+    "tasks": {
+      "outputPath": "tasks.md",
+      "resolvedOutputPath": "/workspaces/goulart-sdd/openspec/changes/v0-2-cli-installer/tasks.md",
+      "existingOutputPaths": [
+        "/workspaces/goulart-sdd/openspec/changes/v0-2-cli-installer/tasks.md"
+      ]
+    }
+  },
+  "artifactStatuses": {
+    "proposal": "done",
+    "design": "ready",
+    "tasks": "blocked"
+  },
+  "actionContext": {
+    "mode": "repo-local",
+    "sourceOfTruth": "repo",
+    "planningArtifacts": [
+      "proposal",
+      "specs",
+      "design",
+      "plan-review",
+      "test-plan",
+      "tasks"
+    ],
+    "linkedContext": [],
+    "allowedEditRoots": ["/workspaces/goulart-sdd"],
+    "requiresAffectedAreaSelection": false,
+    "constraints": [
+      "Repo-local change artifacts and implementation edits are scoped to this project."
+    ]
+  },
+  "isPlanningComplete": true
+}

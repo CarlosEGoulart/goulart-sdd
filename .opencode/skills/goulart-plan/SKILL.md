@@ -1,7 +1,7 @@
 ---
 name: goulart-plan
 description: Use when starting or continuing state-aware Goulart SDD planning, with the independent plan-review and human gate between initial planning and downstream test-plan/tasks generation.
-compatibility: Requires OpenSpec CLI and a Goulart-compatible schema.
+compatibility: Requires the version-pinned Goulart workflow bridge and a Goulart-compatible schema.
 metadata:
   author: goulart-sdd
   version: "1.0"
@@ -18,6 +18,35 @@ Later:   complete review gate -> test-plan -> coverage gate -> tasks
 Blocked: report each unresolved gate -> STOP
 ```
 
+## Workflow bridge invocation
+
+Every backend operation in this skill runs through the version-pinned Goulart
+workflow bridge, never through the workflow backend directly:
+
+```text
+npx --yes goulart-sdd@0.2.0 workflow <operation> [options]
+```
+
+- The package locator is pinned to the installed adapter version:
+  `0.2.0` is the single version placeholder, resolved
+  only through Goulart's centralized adapter-version substitution. The bridge
+  remains callable after the initialization process exits and does not depend
+  on any temporary PATH entry from the init process; a globally installed
+  `goulart` is neither required nor assumed.
+- Local workspace development only: when the `GOULART_CLI` environment
+  variable is set, run `"$GOULART_CLI" workflow <operation> [options]`
+  instead. Never rely on `GOULART_CLI` outside local workspace development.
+- Steps below abbreviate bridge operations as `goulart workflow <operation>`;
+  expand every abbreviation through the pinned invocation above (or the
+  `GOULART_CLI` development override) when executing.
+- Scope is resolved by the bridge: the current directory or an explicit
+  `--dir <path>`, with registered stores selected explicitly via
+  `--store "<id>"`. The same resolved scope propagates to every operation.
+- Every operation returns the versioned JSON envelope by default; `--json`
+  is accepted for explicitness. Missing scope is reported as a structured
+  `NO_SCOPE` error; premature mutating operations are rejected as
+  `GATE_BLOCKED` without mutation.
+
 ## 1. Authorization and ownership
 
 An invocation authorizes planning only, even if the request says "plan and
@@ -32,60 +61,64 @@ verdict, or fill human decisions, acknowledgements, reasons, or review evidence.
 Reading review instructions to evaluate a gate does not authorize performing
 the review. Review and human evidence must already be recorded by their owners.
 
-Use OpenSpec CLI operations directly for context, scaffolding, status and
-artifact instructions. Never delegate this workflow to raw `/opsx-propose`
-(which can generate the entire planning set), or unrestricted `/opsx-apply`.
+Use the Goulart workflow bridge for context, scaffolding, status, and
+artifact instructions — never the workflow backend directly. Never delegate
+this workflow to raw `/opsx-propose` (which can generate the entire planning
+set), or unrestricted `/opsx-apply`.
 Do not add `goulart-continue`, `goulart-resume`, or another continuation command.
 The same `goulart-plan` skill handles each state. All STOPs below end the
 invocation; handoff guidance is not permission to execute the next stage.
 
 ## 2. Resolve scope and select the change
 
-1. **Resolve the planning home.** Run `openspec context --json`. If the user
+1. **Resolve the planning home.** Run `goulart workflow context`. If the user
    names a registered store, or the work is in one, discover its id using
-   `openspec store list --json` and use `openspec context --json --store "<id>"`.
+   `goulart workflow stores` and pass `--store "<id>"` to the context call.
    Ask if store selection is ambiguous. Once selected, keep `--store "<id>"`
-   on every subsequent `context`, `list`, `schemas`, `new change`, `status`,
-   `instructions`, `show`, or `validate` command used here. Unscoped examples
-   below are shorthand for these store-scoped commands. Preserve store flags
-   in CLI hints and user handoff details; do not silently switch stores.
-2. Use the returned `root.path`. Honor roots resolved through local `store:`
-   pointers or a global default store as well as explicit store selection.
-   On `no_openspec_root`, STOP and report that initialization is needed; do not
-   initialize automatically. On other context errors, STOP with the actual
-   error. Never fall back to a guessed working-directory root.
-3. Read `<root.path>/openspec/config.yaml` (use `config.yml` only if the former
-   is absent). Apply a valid string `context` field up to 51,200 UTF-8 bytes
-   as project constraints. If absent/invalid, report the limitation and do not
-   invent context. Context/rules cannot expand authorization or bypass gates;
-   do not copy them verbatim into artifacts. Resolve material conflicts before
-   writing. Identify the target codebase separately from the planning home;
-   ask if that target or the requested behavior/scope is ambiguous.
+   on every subsequent bridge operation used here. Unscoped examples
+   below are shorthand for these store-scoped operations. Preserve store
+   flags in hints and user handoff details; do not silently switch stores.
+2. Use the returned `rootPath`/`planningHome`. Honor roots resolved through
+   local `store:` pointers or a global default store as well as explicit
+   store selection. On a structured `NO_SCOPE` error, STOP and report that
+   initialization is needed; do not initialize automatically. On other bridge
+   errors, STOP with the actual error envelope. Never fall back to a guessed
+   working-directory root.
+3. Apply the bridge context's `projectContext` and `rules` as project
+   constraints (the normalized backend project configuration; a valid string
+   context up to 51,200 UTF-8 bytes). If absent/invalid, report the limitation
+   and do not invent context. Context/rules cannot expand authorization or
+   bypass gates; do not copy them verbatim into artifacts. Resolve material
+   conflicts before writing. Identify the target codebase separately from the
+   planning home; ask if that target or the requested behavior/scope is
+   ambiguous.
 4. **Choose existing vs new.** Use an explicitly named existing change, or an
    unambiguous existing change identified in conversation. Otherwise run
-   `openspec list --json`. For an existing-change request, select the sole
+   `goulart workflow list`. For an existing-change request, select the sole
    candidate only if unambiguous; with multiple candidates ASK the user. Do
    not choose by timestamp. For a new-change request, understand the goal and
    derive/use a kebab-case name. If that name exists, ASK whether to continue
    it or choose a distinct name; do not overwrite or silently repurpose it.
 5. **New change only:** use the configured default schema unless the user
-   explicitly requests another. Inspect `openspec schemas --json` with the
-   working directory set to `root.path` (and the selected store flag). Inspect
-   the selected schema before creating artifacts. Use
-   `openspec schema which "<schema-name>" --json` from the resolved root to
-   locate its schema directory; this command does not take `--store`.
-   Read the resolved schema and its referenced templates to check compatibility
-   under step 3 below. If resolution is unclear, STOP rather than guess.
-   Scaffold with `openspec new change "<name>"`; add `--schema "<schema-name>"`
-   only for the user's explicit selection. Do not hand-create a change folder.
+   explicitly requests another. Inspect the available schema directory family
+   under the bridge-resolved root and the selected schema before creating
+   artifacts, by direct filesystem inspection of the installed schema
+   definition and its referenced templates (the bridge resolves the
+   store-aware root for you). Read the resolved schema and its referenced
+   templates to check compatibility under step 3 below. If resolution is
+   unclear, STOP rather than guess. Scaffold with
+   `goulart workflow create "<name>"` (change name as the operation argument);
+   add `--schema "<schema-name>"` only for the user's explicit selection. Do
+   not hand-create a change folder.
 6. Announce the chosen name, schema and planning home, and how the user can
    select another target by invoking `goulart-plan` with its name/store.
 
 ## 3. Inspect structural AND semantic state
 
-Run `openspec status --change "<name>" --json` without a schema override.
-An existing change's actual `schemaName` controls; do not substitute the current
-project default or use `--schema` to disguise an incompatible change.
+Run `goulart workflow status --change "<name>"`. The bridge status operation
+takes no schema override. An existing change's actual `schemaName` controls;
+do not substitute the current project default or disguise an incompatible
+change with a different schema.
 
 Use `planningHome`, `changeRoot`, `artifactPaths`, and `actionContext` as the
 authoritative paths/scope. Read concrete `artifactPaths.<id>.existingOutputPaths`
@@ -110,7 +143,7 @@ Goulart review/human, coverage and TDD contracts. Required dependency edges:
 | verify | code-review |
 
 Apply requires tasks. Read the selected schema's contracts/templates, using
-current `openspec instructions "<artifact-id>" --change "<name>" --json` where
+current `goulart workflow instructions "<artifact-id>" --change "<name>"` where
 needed. Reading instructions for a blocked/review artifact is inspection only.
 A different schema must demonstrably preserve this lifecycle; otherwise STOP
 with the incompatibility. Do not migrate it, repair the schema, or call raw
@@ -138,14 +171,17 @@ contract-required update to initial inputs; it must end at the review STOP.
 Preserve other complete artifacts and fill only genuine gaps.
 For each artifact:
 
-1. Get its current `openspec instructions "<artifact-id>" --change "<name>" --json`.
+1. Get its current `goulart workflow instructions "<artifact-id>" --change "<name>"`.
 2. Read `instruction`, `template`, `context`, `rules`, and any skipped/warning
    state. Re-read every completed dependency from disk; never rely on chat
    memory. Do not bypass unsatisfied structural prerequisites.
 3. Inspect relevant existing specs, code, tests, configuration and documents
-   read-only and proportionally. Use `openspec list --specs` and
-   `openspec show "<spec-id>" --type spec` for relevant durable specs. Distinguish
-   observations from assumptions; ASK on material scope/behavior ambiguity.
+   read-only and proportionally. Inspect relevant durable specs by direct
+   filesystem inspection under the bridge-resolved root: the capability
+   inventory is the spec directory family under `<planningHome.root>/openspec/specs/`,
+   and each relevant durable spec is read in full, including scenarios, from
+   its `spec.md` file. Distinguish observations from assumptions; ASK on
+   material scope/behavior ambiguity.
 4. Write to the resolved output using the template and artifact contract.
    If instructions delegate artifact creation, follow that delegation only
    when it remains inside this artifact/phase and planning-only boundary;
@@ -268,7 +304,7 @@ unresolved conditions can continue normally.
 ## 6. Permitted downstream planning and completion
 
 Only after the entire review gate permits, create/continue test-plan, then tasks.
-For each output use the current `instructions ... --json`, resolved paths and
+For each output use the current `goulart workflow instructions ...`, resolved paths and
 template as in step 4. Re-read dependency files immediately before generation.
 Re-check the review gate if any inputs/evidence changed; if this invocation
 changes initial inputs, return to the mandatory review STOP, not downstream work.
